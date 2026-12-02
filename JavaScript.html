@@ -154,14 +154,15 @@ function syncBusyUi() {
   }
 }
 
+// Semua panggilan server lewat serverApi (ApiClient.html): fetch ke /exec di GitHub Pages,
+// google.script.run di link /exec lama. Argumen & bentuk hasil sama di kedua jalur.
 function callApi(fnName) {
-  const args = Array.prototype.slice.call(arguments, 1);
-  return new Promise((resolve, reject) => {
-    const runner = google.script.run
-      .withSuccessHandler(resolve)
-      .withFailureHandler(err => { console.error(fnName, err); reject(err); });
-    runner[fnName].apply(runner, args);
-  });
+  return window.serverApi.call.apply(null, arguments);
+}
+
+// Pesan untuk pengguna: ApiError (jaringan/timeout/deployment) punya pesan jelas; selain itu pakai cadangan.
+function apiErrorMessage(err, fallback) {
+  return err && err.isApiError && err.message ? err.message : fallback;
 }
 
 // Fungsi server yang namanya tidak diawali 'get' dianggap MENGUBAH data → cache dikosongkan.
@@ -174,12 +175,15 @@ async function _apiCall(fnName, args, mode) {
   try {
     const res = await callApi.apply(null, [fnName, state.token].concat(args));
     if (res && res.success === false && (res.message || '').includes('Sesi habis')) {
-      doLogout(true);
+      if (state.token) {
+        doLogout(true);
+        showLoginError('Sesi Anda sudah berakhir. Silakan login lagi.');
+      }
       return null;
     }
     return res;
   } catch (err) {
-    showToast(mode === 'silent' ? 'Gagal memperbarui data dari server' : 'Gagal menghubungi server', 'danger');
+    showToast(apiErrorMessage(err, mode === 'silent' ? 'Gagal memperbarui data dari server' : 'Gagal menghubungi server'), 'danger');
     throw err;
   } finally {
     if (mutasi) {
@@ -495,7 +499,7 @@ async function doLogin(e) {
     // Overlay ditutup begitu akun terverifikasi; dashboard tampil (skeleton) lalu terisi.
     initApp();
   } catch (err) {
-    showLoginError('Gagal terhubung ke server. Silakan coba lagi.');
+    showLoginError(apiErrorMessage(err, 'Gagal terhubung ke server. Silakan coba lagi.'));
   } finally {
     form.setAttribute('aria-busy', 'false');
     button.disabled = false;

@@ -1,0 +1,116 @@
+<script>
+// ===== JEMBATAN SERVER (serverApi.call) =====
+// serverApi.call(fnName, ...args) → Promise berisi hasil fungsi server, dengan argumen
+// posisional yang sama seperti google.script.run (token sesi = argumen pertama, kecuali login).
+//
+// Dua mode, dipilih otomatis:
+//  - GitHub Pages: window.FM_CONFIG.apiUrl diisi oleh tools/build-pages.js → fetch POST ke /exec.
+//  - Link /exec lama (HtmlService): FM_CONFIG tidak ada → google.script.run seperti dulu.
+//
+// Hasil fetch dipetakan agar identik dengan google.script.run:
+//  {ok:true, data}              → resolve(data)
+//  error AUTH / FORBIDDEN       → resolve({success:false, message}) (alur "Sesi habis" lama tetap jalan)
+//  error lain / gangguan jaringan → reject(ApiError) dengan pesan yang jelas untuk pengguna
+(function () {
+  'use strict';
+
+  var PUBLIC_FNS = { login: true };      // fungsi tanpa token (sama dengan auth:'public' di Api.gs)
+  var TIMEOUT_MS = 120000;               // Apps Script bisa lambat saat cold start / laporan besar
+
+  function ApiError(code, message) {
+    var err = new Error(message);
+    err.name = 'ApiError';
+    err.code = code;
+    err.isApiError = true;
+    return err;
+  }
+
+  function apiUrl() {
+    var cfg = window.FM_CONFIG;
+    return cfg && cfg.apiUrl ? String(cfg.apiUrl) : '';
+  }
+
+  function hasGas() {
+    return typeof google !== 'undefined' && google.script && google.script.run;
+  }
+
+  function viaGas(fnName, args) {
+    return new Promise(function (resolve, reject) {
+      var runner = google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(reject);
+      runner[fnName].apply(runner, args);
+    });
+  }
+
+  function viaFetch(url, fnName, args) {
+    if (navigator.onLine === false) {
+      return Promise.reject(ApiError('OFFLINE', 'Tidak ada koneksi internet. Periksa jaringan lalu coba lagi.'));
+    }
+    var body = PUBLIC_FNS[fnName]
+      ? { fn: fnName, args: args }
+      : { fn: fnName, token: args.length && args[0] != null ? String(args[0]) : '', args: args.slice(1) };
+
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, TIMEOUT_MS) : null;
+
+    return fetch(url, {
+      method: 'POST',
+      // text/plain = "simple request" → tanpa preflight CORS (Apps Script tidak melayani OPTIONS)
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(body),
+      redirect: 'follow',
+      credentials: 'omit',   // cookie akun Google tidak perlu (deployment "Anyone"); hindari kusut multi-akun
+      cache: 'no-store',
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function (resp) {
+      if (!resp.ok) {
+        throw ApiError('HTTP_' + resp.status, 'Server membalas dengan kode ' + resp.status + '. Coba lagi sebentar lagi.');
+      }
+      return resp.text();
+    }, function (err) {
+      if (err && err.name === 'AbortError') {
+        throw ApiError('TIMEOUT', 'Server terlalu lama merespons. Periksa koneksi lalu coba lagi.');
+      }
+      if (navigator.onLine === false) {
+        throw ApiError('OFFLINE', 'Tidak ada koneksi internet. Periksa jaringan lalu coba lagi.');
+      }
+      throw ApiError('NETWORK', 'Gagal menghubungi server. Periksa koneksi internet lalu coba lagi.');
+    }).then(function (text) {
+      var json;
+      try { json = JSON.parse(text); } catch (e) { json = null; }
+      if (!json || typeof json.ok !== 'boolean') {
+        // Biasanya halaman login/izin Google: deployment bukan "Anyone" atau URL /exec salah
+        throw ApiError('BAD_RESPONSE', 'API tidak dapat diakses. Periksa deployment Apps Script (akses: Anyone) dan URL /exec.');
+      }
+      if (json.ok) return json.data;
+      var e = json.error || {};
+      if (e.code === 'AUTH') {
+        return { success: false, message: /Sesi habis/.test(e.message || '') ? e.message : 'Sesi habis. Silakan login ulang.' };
+      }
+      if (e.code === 'FORBIDDEN') {
+        return { success: false, message: e.message || 'Akses ditolak.' };
+      }
+      throw ApiError(e.code || 'SERVER', e.message || 'Terjadi kesalahan di server.');
+    }).finally(function () {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  window.serverApi = {
+    mode: function () { return apiUrl() ? 'fetch' : (hasGas() ? 'gas' : 'none'); },
+    call: function (fnName) {
+      var args = Array.prototype.slice.call(arguments, 1);
+      var url = apiUrl();
+      var p;
+      if (url) p = viaFetch(url, fnName, args);
+      else if (hasGas()) p = viaGas(fnName, args);
+      else p = Promise.reject(ApiError('CONFIG', 'URL API belum diatur (pages.config.json).'));
+      return p.catch(function (err) {
+        console.error(fnName, err);
+        throw err;
+      });
+    }
+  };
+})();
+</script>
