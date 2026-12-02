@@ -17,6 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const vm = require('vm');
 
 const ROOT = path.resolve(__dirname, '..');
 const OUT = path.join(ROOT, '_site');
@@ -61,10 +62,27 @@ function expandIncludes(html, depth) {
   });
 }
 
+// Kemunculan PERTAMA: JavaScript.html juga memuat string "</head>" (jendela cetak resi/laporan).
 function insertBefore(html, marker, snippet) {
-  const i = html.lastIndexOf(marker);
+  const i = html.indexOf(marker);
   if (i < 0) fail('Penanda ' + marker + ' tidak ditemukan di Index.html');
   return html.slice(0, i) + snippet + '\n' + html.slice(i);
+}
+
+// Setiap <script> inline harus lolos parse JavaScript (cara browser memotong tag: sampai </script> pertama).
+// Mencegah halaman rusak ter-deploy, mis. bila sisipan jatuh di dalam string JS.
+function checkInlineScripts(html) {
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  let m, n = 0;
+  while ((m = re.exec(html))) {
+    if (/\bsrc\s*=/.test(m[1]) || /type\s*=\s*["']?(?!text\/javascript|module)[\w/+-]+/i.test(m[1])) continue;
+    n++;
+    try { new vm.Script(m[2], { filename: 'inline-script-' + n + '.js' }); }
+    catch (e) {
+      const line = html.slice(0, m.index).split('\n').length;
+      fail('Skrip inline ke-' + n + ' (baris ' + line + ' di index.html) tidak valid: ' + e.message);
+    }
+  }
 }
 
 // JSON yang aman ditaruh di dalam <script> (tidak bisa menutup tag)
@@ -72,14 +90,17 @@ function scriptJson(obj) {
   return JSON.stringify(obj).replace(/</g, '\\u003c');
 }
 
-function copyDir(src, dest, transform) {
-  fs.mkdirSync(dest, { recursive: true });
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const s = path.join(src, entry.name);
-    const d = path.join(dest, entry.name);
-    if (entry.isDirectory()) copyDir(s, d, transform);
-    else if (transform && /\.(js|json|webmanifest|html|css|txt)$/i.test(entry.name)) fs.writeFileSync(d, transform(readText(s)));
-    else fs.copyFileSync(s, d);
+const TEXT_EXT_RE = /\.(js|json|webmanifest|html|css|txt|svg)$/i;
+
+// Salin file; file teks dilewatkan ke transform (stamp versi), file biner disalin apa adanya.
+function copyEntry(s, d, transform) {
+  if (fs.statSync(s).isDirectory()) {
+    fs.mkdirSync(d, { recursive: true });
+    for (const name of fs.readdirSync(s)) copyEntry(path.join(s, name), path.join(d, name), transform);
+  } else if (transform && TEXT_EXT_RE.test(s)) {
+    fs.writeFileSync(d, transform(readText(s)));
+  } else {
+    fs.copyFileSync(s, d);
   }
 }
 
@@ -95,6 +116,8 @@ function main() {
   const headFile = path.join(PAGES_DIR, 'head.html');
   if (fs.existsSync(headFile)) html = insertBefore(html, '</head>', readText(headFile).trim());
 
+  checkInlineScripts(html);
+
   const version = crypto.createHash('sha256').update(html).digest('hex').slice(0, 10);
   const stamp = s => s.split('__BUILD_VERSION__').join(version);
   html = stamp(html);
@@ -103,14 +126,11 @@ function main() {
   fs.mkdirSync(OUT, { recursive: true });
   fs.writeFileSync(path.join(OUT, 'index.html'), html);
 
-  if (fs.existsSync(ASSETS_DIR)) copyDir(ASSETS_DIR, path.join(OUT, 'assets'));
+  if (fs.existsSync(ASSETS_DIR)) copyEntry(ASSETS_DIR, path.join(OUT, 'assets'), null);
   if (fs.existsSync(PAGES_DIR)) {
-    for (const entry of fs.readdirSync(PAGES_DIR, { withFileTypes: true })) {
-      if (entry.name === 'head.html') continue;
-      const s = path.join(PAGES_DIR, entry.name);
-      const d = path.join(OUT, entry.name);
-      if (entry.isDirectory()) copyDir(s, d, stamp);
-      else fs.writeFileSync(d, stamp(readText(s)));
+    for (const name of fs.readdirSync(PAGES_DIR)) {
+      if (name === 'head.html') continue;
+      copyEntry(path.join(PAGES_DIR, name), path.join(OUT, name), stamp);
     }
   }
 

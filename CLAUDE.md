@@ -4,21 +4,32 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Project Is
 
-**Faza Mart** is a small-business bookkeeping web app built entirely on **Google Apps Script (GAS)**. It runs as a GAS Web App deployed against a Google Spreadsheet, which serves as the database. There is no local runtime, no npm, no build step — all code is deployed directly to Google's infrastructure.
+**Faza Mart** is a small-business bookkeeping web app. The **backend** (API + business logic) is a **Google Apps Script (GAS)** Web App bound to a Google Spreadsheet, which serves as the database. The **frontend** is served from **GitHub Pages** (`https://fazamart19-star.github.io/fazamart/`) and calls the GAS `/exec` URL with `fetch`. The old `/exec` link still serves the full app via HtmlService (fallback). The same source files build both.
 
 ## File Overview
 
 | File | Role |
 |---|---|
 | [Code.gs](Code.gs) | Backend: all server-side logic — auth, CRUD for every entity, FIFO inventory, dashboard aggregation |
+| [Api.gs](Api.gs) | Web App entry points: `doPost` (JSON API for GitHub Pages, whitelist `_apiFns()`) and `doGet` (`?health=1` JSON, otherwise the HtmlService app) |
+| [ApiClient.html](ApiClient.html) | Client bridge `serverApi.call(fn, ...args)`: `fetch` to `/exec` when `window.FM_CONFIG.apiUrl` is set (Pages), else `google.script.run` (old link) |
 | [Setup.gs](Setup.gs) | One-time setup: creates sheet tabs, headers, default admin, and default settings; also handles schema migrations |
 | [Index.html](Index.html) | HTML shell: login page + app shell layout (sidebar nav, page containers). Includes Stylesheet and JavaScript via `<?!= include('...') ?>` |
-| [JavaScript.html](JavaScript.html) | All frontend JS: state, API calls via `google.script.run`, SPA routing, all page rendering functions |
+| [JavaScript.html](JavaScript.html) | All frontend JS: state, API calls via `callApi` → `serverApi`, SPA routing, all page rendering functions |
 | [Stylesheet.html](Stylesheet.html) | All CSS (custom variables, dark theme, components) |
+| [LoginAssets.html](LoginAssets.html) | Login hero photo + logo as inline base64 CSS |
+| [tools/build-pages.js](tools/build-pages.js) | Builds `_site/` for GitHub Pages: expands includes, injects `FM_CONFIG` from `pages.config.json`, inserts `pages/head.html`, copies `assets/` + `pages/`, syntax-checks inline scripts |
+| `pages/` | `head.html` (PWA tags), `manifest.webmanifest`, `sw.js` (Pages only) |
+| `assets/icons/` | PWA icons + favicon |
+| [.github/workflows/pages.yml](.github/workflows/pages.yml) | Build + deploy Pages on push to `main` (two separate jobs) |
 
 ## Deployment Workflow
 
-This is a Google Apps Script project — there is no local dev server or CLI build.
+**Backend**: `push.bat` (`clasp push -f`, files whitelisted in `.claspignore` — add new `.gs`/`.html` there), then Apps Script → Deploy → Manage deployments → Edit → New version → Deploy. Keep the same deployment so the `/exec` URL never changes.
+
+**Frontend**: `simpan.bat` (commit + push to `main`) → GitHub Actions builds and deploys Pages. `deploy-ulang.bat` re-triggers without code changes. The `/exec` URL lives only in `pages.config.json` (`apiUrl`); the build fails if it is empty or not a `/exec` URL. Local build: `node tools/build-pages.js` (env `FM_API_URL` overrides the config).
+
+First-time setup of a new sheet:
 
 1. Open the target Google Sheet → **Extensions → Apps Script**
 2. Create files matching the names above and paste the code
@@ -34,7 +45,7 @@ Running `initialSetup()` again is safe — it adds missing columns (migration) a
 
 ### Backend (Code.gs)
 
-All functions exposed to the frontend are plain GAS global functions. The frontend calls them via `google.script.run`.
+All functions exposed to the frontend are plain GAS global functions, called with the token as first argument. Two transports reach them: `doPost` in Api.gs (body `{fn, args, token}`, response `{ok, data}` / `{ok:false, error:{code, message}}`) and `google.script.run` (old link). **A new server function the UI calls MUST be added to `_apiFns()` in Api.gs** with the same role as its `checkAuth` (`'public'` only for `login`); otherwise the Pages frontend gets `NOT_ALLOWED`. The gateway checks token/role before dispatch; the function still checks again. `ApiClient.html` maps `AUTH`/`FORBIDDEN` errors to `{success:false, message}` so the existing "Sesi habis" → `doLogout` flow works unchanged; other errors reject with an `ApiError` whose message is shown to the user (`apiErrorMessage`).
 
 **Auth model**: `login()` stores a token in `PropertiesService.getScriptProperties()` with a 24-hour expiry. Every authenticated function calls `checkAuth(token, requiredRole?)` first and returns `{ success: false, message }` on failure.
 
