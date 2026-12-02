@@ -39,13 +39,7 @@ const SHEETS = {
 };
 
 // ====== ENTRY POINT WEBAPP ======
-function doGet(e) {
-  return HtmlService.createTemplateFromFile('Index')
-    .evaluate()
-    .setTitle('Faza Mart - Sistem Bisnis')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
-}
+// doGet (halaman lama + cek kesehatan) dan doPost (API untuk GitHub Pages) ada di Api.gs.
 
 function include(filename) {
   return HtmlService.createHtmlOutputFromFile(filename).getContent();
