@@ -385,6 +385,8 @@ function prefetchRequests() {
 function prefetchAll() {
   if (!state.token || !state.user) return Promise.resolve();
   if (_prefetchRunning) { schedulePrefetch(1500); return _prefetchRunning; }
+  // Antrean simpan masih berjalan: hasil prefetch akan basi → tunggu antrean kosong
+  if (queueActive().length) { schedulePrefetch(PREFETCH_AFTER_MUTATION_MS); return Promise.resolve(); }
   const reqs = prefetchRequests();
   if (!reqs.length) return Promise.resolve();
   const epoch = _cacheEpoch;
@@ -420,13 +422,56 @@ function cachePatch(key, fn) {
 }
 
 // Terapkan stok baru dari server ({ KodeBarang: stok }) ke cache barang — tanpa panggil getBarang.
+// Transaksi yang masih di antrean simpan (belum sampai server) ikut diperhitungkan.
 function applyStokBaru(stokBaru) {
   if (!stokBaru) return;
+  const delta = queueStokDelta();
   const patch = list => (list || []).forEach(b => {
-    if (Object.prototype.hasOwnProperty.call(stokBaru, b.KodeBarang)) b.StokSekarang = Number(stokBaru[b.KodeBarang]) || 0;
+    if (Object.prototype.hasOwnProperty.call(stokBaru, b.KodeBarang)) {
+      b.StokSekarang = (Number(stokBaru[b.KodeBarang]) || 0) + (delta[b.KodeBarang] || 0);
+    }
   });
   patch(state.barangCache);
   cachePatch(cacheKey('getBarang', []), v => patch(v.data));
+}
+
+// Ubah stok lokal sebesar delta ({ KodeBarang: ±qty }) — dipakai saat transaksi masuk antrean.
+function applyStokDelta(delta) {
+  if (!delta) return;
+  const patch = list => (list || []).forEach(b => {
+    if (delta[b.KodeBarang]) b.StokSekarang = (Number(b.StokSekarang) || 0) + delta[b.KodeBarang];
+  });
+  patch(state.barangCache);
+  cachePatch(cacheKey('getBarang', []), v => patch(v.data));
+}
+
+// Daftar barang dari server → state.barangCache, ditambah efek transaksi yang masih di antrean
+// (server belum tahu) supaya cek stok di form tetap benar.
+function setBarangCache(list) {
+  const delta = queueStokDelta();
+  state.barangCache = (list || []).map(b => delta[b.KodeBarang]
+    ? Object.assign({}, b, { StokSekarang: (Number(b.StokSekarang) || 0) + delta[b.KodeBarang] })
+    : b);
+  return state.barangCache;
+}
+
+// Form transaksi dibuka seketika: isi daftar barang dari cache prefetch (localStorage) bila
+// state.barangCache masih kosong; panggilan blocking hanya bila belum ada cache sama sekali.
+async function ensureBarangCache() {
+  if (state.barangCache.length) return state.barangCache;
+  const hit = cacheGet(cacheKey('getBarang', []));
+  if (hit && hit.v && hit.v.success) {
+    setBarangCache(JSON.parse(JSON.stringify(hit.v.data)));
+    return state.barangCache;
+  }
+  const res = await api('getBarang');
+  if (res && res.success) {
+    setBarangCache(res.data);
+    if (res.duplicateWarnings && res.duplicateWarnings.length > 0) {
+      showToast('Ada KodeBarang duplikat: ' + res.duplicateWarnings.join('; ') + '. Perbaiki di sheet Barang.', 'warning');
+    }
+  }
+  return state.barangCache;
 }
 
 // Sisipkan baris penjualan baru ke daftar yang sedang tampil (tanpa menunggu getPenjualan),
@@ -437,24 +482,304 @@ function sisipkanBarisPenjualan(row) {
   const sampai = $('pjSampai') ? $('pjSampai').value : null;
   const showDeleted = $('pjShowDeleted') ? $('pjShowDeleted').checked : false;
   if ((dari && row.Tanggal < dari) || (sampai && row.Tanggal > sampai)) return;
-  const sisip = list => {
-    if (!Array.isArray(list) || list.some(p => p.IDPenjualan === row.IDPenjualan)) return;
-    let i = list.findIndex(p => String(p.Tanggal) < row.Tanggal);
-    if (i === -1) i = list.length;
-    list.splice(i, 0, Object.assign({}, row));
-  };
-  sisip(penjualanData);
-  cachePatch(cacheKey('getPenjualan', [dari, sampai, showDeleted]), v => sisip(v.data));
+  sisipkanBaris(penjualanData, row, 'IDPenjualan');
+  cachePatch(cacheKey('getPenjualan', [dari, sampai, showDeleted]), v => sisipkanBaris(v.data, row, 'IDPenjualan'));
   renderPenjualanTable();
+}
+
+// Sama seperti sisipkanBarisPenjualan, untuk daftar Pembelian
+function sisipkanBarisPembelian(row) {
+  if (!row || !$('pembelianBody')) return;
+  const dari = $('pbDari') ? $('pbDari').value : null;
+  const sampai = $('pbSampai') ? $('pbSampai').value : null;
+  const showDeleted = $('pbShowDeleted') ? $('pbShowDeleted').checked : false;
+  if ((dari && row.Tanggal < dari) || (sampai && row.Tanggal > sampai)) return;
+  window.pembelianData = window.pembelianData || [];
+  sisipkanBaris(window.pembelianData, row, 'IDPembelian');
+  cachePatch(cacheKey('getPembelian', [dari, sampai, showDeleted]), v => sisipkanBaris(v.data, row, 'IDPembelian'));
+  renderPembelianTable();
 }
 
 // Segarkan daftar barang (stok) di latar belakang
 function refreshBarangCache() {
   return apiSilent('getBarang').then(r => {
-    if (r && r.success) state.barangCache = r.data;
+    if (r && r.success) {
+      cacheSet(cacheKey('getBarang', []), JSON.parse(JSON.stringify(r)));
+      setBarangCache(r.data);
+    }
     return r;
   }).catch(() => null);
 }
+
+// ===== ANTREAN SIMPAN DI LATAR =====
+// Simpan Penjualan / Pembelian / Cek Harian tidak menunggu server: form langsung ditutup, baris
+// baru langsung tampil (ditandai "menyimpan…"), dan transaksi dikirim berurutan di latar.
+//  - Antrean disimpan di localStorage per user → tidak hilang saat refresh / tab tertutup.
+//  - ID transaksi dibuat di sini (clientId) → resi & daftar langsung memakai ID final, dan server
+//    idempoten: ulangan (data.ulang) setelah timeout/putus jaringan tidak mencatat dobel.
+//  - Gangguan jaringan / server sibuk → dicoba lagi otomatis (backoff). Ditolak server (mis. stok
+//    kurang) → status "gagal": baris optimis hilang, pengguna bisa "Buka lagi" / "Coba lagi" / "Buang".
+//  - Sesi habis → antrean dijeda (tetap tersimpan) dan dilanjutkan setelah login lagi.
+const QUEUE_PREFIX = 'fm_queue_v1_';
+const QUEUE_RETRY_MS = [2000, 5000, 15000, 30000, 60000];
+const saveQueue = { jobs: [], owner: null, running: false, timer: null };
+// kind → { done(job, res), failed(job, res), reopen(job) }  (diisi bagian Penjualan/Pembelian/Cek Harian)
+const queueHandlers = {};
+
+function _queueLsKey() {
+  return state.user ? QUEUE_PREFIX + String(state.user.username).toLowerCase() : null;
+}
+
+function queueLoad() {
+  const k = _queueLsKey();
+  saveQueue.owner = k;
+  let jobs = [];
+  if (k) {
+    try { jobs = JSON.parse(localStorage.getItem(k) || '[]') || []; } catch (e) { jobs = []; }
+  }
+  // Yang sedang dikirim saat halaman ditutup: kirim ulang sebagai ulangan (server idempoten)
+  jobs.forEach(j => { if (j.status === 'sending') { j.status = 'pending'; j.tries = (j.tries || 0) + 1; } });
+  saveQueue.jobs = Array.isArray(jobs) ? jobs : [];
+}
+
+function queueSave() {
+  const k = saveQueue.owner;
+  if (!k) return;
+  try {
+    if (saveQueue.jobs.length) localStorage.setItem(k, JSON.stringify(saveQueue.jobs));
+    else localStorage.removeItem(k);
+  } catch (e) {}
+}
+
+// Transaksi yang belum sampai server (pending / sedang dikirim)
+function queueActive(kind) {
+  return saveQueue.jobs.filter(j => (j.status === 'pending' || j.status === 'sending') && (!kind || j.kind === kind));
+}
+
+// Σ perubahan stok dari transaksi yang masih di antrean ({ KodeBarang: ±qty })
+function queueStokDelta() {
+  const out = {};
+  queueActive().forEach(j => {
+    Object.keys(j.stokDelta || {}).forEach(k => { out[k] = (out[k] || 0) + j.stokDelta[k]; });
+  });
+  return out;
+}
+
+// ID transaksi format server (PREFIX-yyyyMMdd-HHmmss-acak), jam WITA (UTC+8 tetap)
+function clientId(prefix) {
+  const iso = new Date(Date.now() + 8 * 3600 * 1000).toISOString();
+  const stamp = iso.slice(0, 10).replace(/-/g, '') + '-' + iso.slice(11, 19).replace(/:/g, '');
+  const abc = '0123456789abcdefghijklmnopqrstuvwxyz';
+  let r = '';
+  try {
+    crypto.getRandomValues(new Uint8Array(6)).forEach(b => { r += abc[b % 36]; });
+  } catch (e) {
+    for (let i = 0; i < 6; i++) r += abc[Math.floor(Math.random() * 36)];
+  }
+  return prefix + '-' + stamp + '-' + r;
+}
+
+// job: { kind, fn, cid, args, label, row?, stokDelta?, form? }
+function queueAdd(job) {
+  job.status = 'pending';
+  job.tries = 0;
+  job.t = Date.now();
+  saveQueue.jobs.push(job);
+  queueSave();
+  cacheInvalidate();
+  renderQueueUi();
+  queueKick(0);
+}
+
+function queueKick(delay) {
+  clearTimeout(saveQueue.timer);
+  saveQueue.timer = setTimeout(queueRun, delay || 0);
+}
+
+// Gagal sementara (server sibuk / lock) → dicoba lagi; selain itu dianggap ditolak
+function _queueTransientMsg(msg) {
+  return /lock|timed out|too many|terlalu banyak|try again|coba lagi|Service/i.test(String(msg || ''));
+}
+
+async function queueRun() {
+  if (saveQueue.running || !state.token || !state.user) return;
+  const job = saveQueue.jobs.find(j => j.status === 'pending');
+  if (!job) { renderQueueUi(); return; }
+  saveQueue.running = true;
+  job.status = 'sending';
+  queueSave();
+  renderQueueUi();
+  showLoading(true, 'silent');
+  let res = null, netErr = null;
+  try {
+    const args = job.args.slice();
+    if (job.tries > 0 && args[0] && typeof args[0] === 'object') args[0] = Object.assign({}, args[0], { ulang: true });
+    res = await callApi.apply(null, [job.fn, state.token].concat(args));
+  } catch (err) {
+    netErr = err;
+  } finally {
+    showLoading(false, 'silent');
+    saveQueue.running = false;
+  }
+  if (saveQueue.jobs.indexOf(job) === -1) return;  // antrean dikosongkan (logout) selama mengirim
+
+  if (res && res.success === false && /Sesi habis/.test(res.message || '')) {
+    job.status = 'pending';
+    queueSave();
+    renderQueueUi();
+    if (state.token) {
+      doLogout(true);
+      showLoginError('Sesi Anda sudah berakhir. Login lagi untuk melanjutkan menyimpan transaksi yang tertunda.');
+    }
+    return;
+  }
+
+  if (netErr || !res || (res.success === false && _queueTransientMsg(res.message))) {
+    job.tries = (job.tries || 0) + 1;
+    job.status = 'pending';
+    job.error = netErr ? apiErrorMessage(netErr, 'Gagal menghubungi server') : (res ? res.message : 'Tidak ada respons server');
+    queueSave();
+    renderQueueUi();
+    queueKick(QUEUE_RETRY_MS[Math.min(job.tries - 1, QUEUE_RETRY_MS.length - 1)]);
+    return;
+  }
+
+  const h = queueHandlers[job.kind] || {};
+  if (res.success) {
+    saveQueue.jobs.splice(saveQueue.jobs.indexOf(job), 1);
+    queueSave();
+    try { if (h.done) h.done(job, res); } catch (e) { console.error(e); }
+  } else {
+    job.status = 'failed';
+    job.error = res.message || 'Ditolak server';
+    queueSave();
+    showToast(job.label + ' TIDAK tersimpan: ' + job.error, 'danger');
+    try { if (h.failed) h.failed(job, res); } catch (e) { console.error(e); }
+  }
+  cacheInvalidate();
+  renderQueueUi();
+  if (!queueActive().length) schedulePrefetch(PREFETCH_AFTER_MUTATION_MS);
+  queueKick(0);
+}
+
+function queueRetry(cid) {
+  const job = saveQueue.jobs.find(j => j.cid === cid);
+  if (!job) return;
+  job.status = 'pending';
+  job.tries = 0;
+  job.error = '';
+  queueSave();
+  if (job.stokDelta) applyStokDelta(job.stokDelta);
+  const h = queueHandlers[job.kind] || {};
+  if (h.requeued) h.requeued(job);
+  renderQueueUi();
+  closeModal();
+  queueKick(0);
+}
+
+function queueDiscard(cid) {
+  const i = saveQueue.jobs.findIndex(j => j.cid === cid);
+  if (i === -1) return;
+  const job = saveQueue.jobs[i];
+  if (job.status === 'sending') return;
+  if (job.status === 'pending' && !confirm('Batalkan ' + job.label + '? Transaksi ini tidak akan disimpan.')) return;
+  saveQueue.jobs.splice(i, 1);
+  queueSave();
+  const h = queueHandlers[job.kind] || {};
+  if (job.status === 'pending') {
+    if (job.stokDelta) refreshBarangCache();
+    if (h.failed) h.failed(job, null);
+  }
+  renderQueueUi();
+  if (saveQueue.jobs.length) showQueueModal(); else closeModal();
+}
+
+function queueReopen(cid) {
+  const i = saveQueue.jobs.findIndex(j => j.cid === cid);
+  if (i === -1) return;
+  const job = saveQueue.jobs[i];
+  const h = queueHandlers[job.kind] || {};
+  if (!h.reopen) return;
+  saveQueue.jobs.splice(i, 1);
+  queueSave();
+  renderQueueUi();
+  closeModal();
+  h.reopen(job);
+}
+
+function renderQueueUi() {
+  const el = $('queueChip');
+  if (!el) return;
+  const aktif = queueActive();
+  const gagal = saveQueue.jobs.filter(j => j.status === 'failed');
+  const menunggu = aktif.some(j => j.tries > 0);
+  el.hidden = !saveQueue.jobs.length;
+  el.classList.toggle('is-failed', gagal.length > 0);
+  el.classList.toggle('is-waiting', !gagal.length && menunggu);
+  let text = '';
+  if (gagal.length) text = gagal.length + ' gagal disimpan';
+  else if (menunggu) text = 'Menunggu koneksi (' + aktif.length + ')';
+  else if (aktif.length) text = 'Menyimpan ' + aktif.length + '…';
+  el.querySelector('.queue-text').textContent = text;
+  if (saveQueue.jobs.length && $('queueList')) showQueueModal();
+}
+
+function showQueueModal() {
+  const statusTxt = j => j.status === 'failed' ? '<span class="badge danger">Gagal</span>'
+    : j.status === 'sending' ? '<span class="badge info">Mengirim…</span>'
+    : (j.tries > 0 ? '<span class="badge warning">Menunggu koneksi</span>' : '<span class="badge">Antre</span>');
+  const rows = saveQueue.jobs.map(j => {
+    const h = queueHandlers[j.kind] || {};
+    const act = [];
+    if (j.status === 'failed') {
+      if (h.reopen) act.push(`<button class="btn-sm btn-primary" onclick='queueReopen(${jsArg(j.cid)})'>Buka lagi</button>`);
+      act.push(`<button class="btn-sm btn-secondary" onclick='queueRetry(${jsArg(j.cid)})'>Coba lagi</button>`);
+    } else if (j.status === 'pending' && j.tries > 0) {
+      act.push(`<button class="btn-sm btn-secondary" onclick='queueKick(0)'>Kirim sekarang</button>`);
+    }
+    if (j.status !== 'sending') act.push(`<button class="btn-sm btn-danger" onclick='queueDiscard(${jsArg(j.cid)})'>Buang</button>`);
+    return `<tr>
+      <td><div class="fw-600">${escapeHtml(j.label)}</div><div class="text-xs text-muted font-mono">${escapeHtml(j.cid)}</div>
+        ${j.error ? `<div class="text-xs" style="color:var(--danger)">${escapeHtml(j.error)}</div>` : ''}</td>
+      <td>${statusTxt(j)}</td>
+      <td><div class="row-actions">${act.join('')}</div></td>
+    </tr>`;
+  }).join('');
+  const html = saveQueue.jobs.length
+    ? `<div id="queueList" class="table-wrap"><table class="table"><thead><tr><th>Transaksi</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows}</tbody></table></div>
+       <div class="text-xs text-muted mt-3">Transaksi dikirim berurutan di latar. Yang menunggu koneksi dikirim ulang otomatis — aman, tidak tercatat dobel.</div>`
+    : '<div id="queueList" class="empty-state">Semua transaksi sudah tersimpan</div>';
+  openModal('Antrean Simpan', html, { large: true });
+}
+
+// Sisipkan baris (salinan) ke list terurut Tanggal terbaru dulu; ID sama → diganti.
+function sisipkanBaris(list, row, idField) {
+  if (!Array.isArray(list) || !row) return;
+  const ada = list.findIndex(p => p[idField] === row[idField]);
+  if (ada !== -1) list.splice(ada, 1);
+  let i = list.findIndex(p => String(p.Tanggal) < String(row.Tanggal));
+  if (i === -1) i = list.length;
+  list.splice(i, 0, Object.assign({}, row));
+}
+
+// Data daftar + baris optimis dari antrean (yang belum ada di data server), sesuai filter tanggal
+function gabungAntrean(kind, list, idField, dari, sampai) {
+  const pend = queueActive(kind).map(j => j.row).filter(r => r &&
+    !(dari && r.Tanggal < dari) && !(sampai && r.Tanggal > sampai) &&
+    !(list || []).some(p => p[idField] === r[idField]));
+  if (!pend.length) return list || [];
+  const out = (list || []).slice();
+  pend.forEach(r => sisipkanBaris(out, r, idField));
+  return out;
+}
+
+window.addEventListener('online', () => {
+  saveQueue.jobs.forEach(j => { if (j.status === 'pending') j.tries = Math.min(j.tries || 0, 1); });
+  queueKick(0);
+});
+window.addEventListener('beforeunload', e => {
+  if (queueActive().some(j => j.status === 'sending')) { e.preventDefault(); e.returnValue = ''; }
+});
 
 // ===== AUTH =====
 async function doLogin(e) {
@@ -540,6 +865,19 @@ function toggleLoginMotion() {
 }
 
 function doLogout(skipApi) {
+  if (!skipApi) {
+    // Keluar manual: transaksi yang belum tersimpan ikut dibuang (data tidak boleh tertinggal)
+    const sisa = saveQueue.jobs.length;
+    if (sisa && !confirm('Ada ' + sisa + ' transaksi yang belum tersimpan ke server.\n\nJika keluar sekarang, transaksi tersebut DIBATALKAN. Tetap keluar?')) return;
+    saveQueue.jobs = [];
+    queueSave();
+    clearCekDraft();
+  }
+  // Sesi habis (skipApi): antrean tetap tersimpan dan dilanjutkan setelah login lagi
+  clearTimeout(saveQueue.timer);
+  saveQueue.owner = null;
+  saveQueue.jobs = [];
+  renderQueueUi();
   if (!skipApi && state.token) {
     callApi('logout', state.token).catch(() => {});
   }
@@ -612,6 +950,11 @@ function initApp() {
   $('currentDate').textContent = now.toLocaleDateString('id-ID', {
     weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'
   });
+
+  // Lanjutkan antrean simpan yang tertunda (refresh / sesi habis sebelumnya)
+  queueLoad();
+  renderQueueUi();
+  if (saveQueue.jobs.length) queueKick(1500);
 
   // SATU panggilan server untuk pengaturan + foto profil + dashboard (dulu 3 panggilan).
   // Dashboard dari cache (bila ada) dirender seketika; hasil bootstrap menggantikannya.
@@ -1163,7 +1506,7 @@ async function loadBarang() {
     $('barangBody').innerHTML = '<div class="empty-state">Gagal memuat</div>';
     return;
   }
-  state.barangCache = res.data;
+  setBarangCache(res.data);
   renderBarangTable(res.data);
   });
 }
@@ -1560,7 +1903,9 @@ async function loadPembelian() {
 
 function renderPembelianTable() {
   const isAdmin = state.user && state.user.role === 'Admin';
-  const all = window.pembelianData || [];
+  // + pembelian yang masih di antrean simpan (belum ada di data server)
+  const all = gabungAntrean('pembelian', window.pembelianData || [], 'IDPembelian',
+    $('pbDari') ? $('pbDari').value : '', $('pbSampai') ? $('pbSampai').value : '');
   if (all.length === 0) {
     $('pembelianBody').innerHTML = '<div class="card"><div class="empty-state"><div class="icon">📦</div>Belum ada pembelian</div></div>';
     return;
@@ -1576,6 +1921,20 @@ function renderPembelianTable() {
     return;
   }
   const rows = data.map(p => {
+    if (p._pending) {
+      return `
+    <tr class="row-pending">
+      <td class="font-mono text-xs">${escapeHtml(p.IDPembelian)}</td>
+      <td>${p.Tanggal}</td>
+      <td>${escapeHtml(p.Supplier || '-')}</td>
+      <td class="num fw-600">${fmtRp(p.Total)}</td>
+      <td class="num">${fmtRp(p.TotalBayar)}</td>
+      <td class="num">${fmtRp(p.SisaTagihan)}</td>
+      <td><span class="badge ${p.StatusBayar === 'Lunas' ? 'success' : 'warning'}">${p.StatusBayar}</span></td>
+      <td class="text-xs text-muted">${escapeHtml(p.DibuatOleh || '')}</td>
+      <td><span class="pending-note">menyimpan…</span></td>
+    </tr>`;
+    }
     const isDeleted = p.StatusRecord === 'Dihapus';
     const rowStyle = isDeleted ? 'style="opacity:0.5; background:var(--surface-3);"' : '';
     const actions = [`<button class="btn-sm btn-secondary" onclick='showPembelianDetail(${jsArg(p.IDPembelian)})'>Detail</button>`];
@@ -1619,18 +1978,10 @@ function renderPembelianTable() {
   `;
 }
 
-async function showAddPembelianModal() {
+async function showAddPembelianModal(opts) {
   window.pembelianEditId = null; // reset edit state
   pembelianItems = [];
-  if (state.barangCache.length === 0) {
-    const res = await api('getBarang');
-    if (res && res.success) {
-      state.barangCache = res.data;
-      if (res.duplicateWarnings && res.duplicateWarnings.length > 0) {
-        showToast('Ada KodeBarang duplikat: ' + res.duplicateWarnings.join('; ') + '. Perbaiki di sheet Barang.', 'warning');
-      }
-    }
-  }
+  await ensureBarangCache();
   if (state.barangCache.length === 0) {
     showToast('Belum ada barang. Tambahkan dulu di menu Daftar Barang', 'warning');
     return;
@@ -1638,16 +1989,13 @@ async function showAddPembelianModal() {
   const html = buildPembelianFormHtml({ title: 'Simpan Pembelian' });
   openModal('Pembelian Baru', html, { large: true });
   addPembelianItem();
+  if (!(opts && opts.noFocus)) focusItemPicker('pb', 0, true);
 }
 
 async function showEditPembelianModal(id) {
-  const res = await api('getPembelianDetail', id);
+  const [res] = await Promise.all([api('getPembelianDetail', id), ensureBarangCache()]);
   if (!res || !res.success) { showToast(res ? res.message : 'Gagal load', 'danger'); return; }
   window.pembelianEditId = id;
-  if (state.barangCache.length === 0) {
-    const r = await api('getBarang');
-    if (r && r.success) state.barangCache = r.data;
-  }
   // Pre-fill items
   pembelianItems = (res.detail || []).map(d => ({
     kodeBarang: d.KodeBarang,
@@ -1737,49 +2085,200 @@ function removePembelianItem(idx) {
   renderPembelianItems();
 }
 
-// <option> barang untuk form transaksi. Dibangun ulang hanya bila state.barangCache berganti
-// (bukan setiap kali item dipilih/ditambah) — form tetap ringan walau barang ratusan.
-const _optsMemo = {};
-function barangOptionsHtml(jenis) {
-  const m = _optsMemo[jenis];
-  if (m && m.src === state.barangCache) return m.html;
-  const html = state.barangCache.filter(b => b.Status === 'Aktif').map(b => jenis === 'jual'
-    ? `<option value="${escapeHtml(b.KodeBarang)}">${escapeHtml(b.NamaBarang)} (stok: ${fmtNum(b.StokSekarang)} ${escapeHtml(b.Satuan)})</option>`
-    : `<option value="${escapeHtml(b.KodeBarang)}">${escapeHtml(b.NamaBarang)} (${escapeHtml(b.Satuan)})</option>`
-  ).join('');
-  _optsMemo[jenis] = { src: state.barangCache, html: html };
-  return html;
+// ===== PILIH BARANG (ketik untuk mencari) =====
+// Satu dropdown (#bpList) dipakai ulang untuk semua baris item; dipindah ke baris yang sedang
+// difokus. Indeks pencarian dibangun ulang hanya bila state.barangCache berganti.
+// j = 'pj' (penjualan: tampil stok, stok 0 tidak bisa dipilih) | 'pb' (pembelian).
+const BP_MAX = 50;
+const bp = { j: null, i: null, items: [], active: -1 };
+let _bpIdx = null;
+
+function bpIndex() {
+  if (_bpIdx && _bpIdx.src === state.barangCache) return _bpIdx.list;
+  const list = state.barangCache.filter(b => b.Status === 'Aktif').map(b => ({
+    b: b, key: (String(b.NamaBarang || '') + ' ' + String(b.KodeBarang || '')).toLowerCase()
+  }));
+  _bpIdx = { src: state.barangCache, list: list };
+  return list;
+}
+
+function bpInputHtml(j, i, it) {
+  return `<div class="bp-wrap"><input type="text" class="bp-input" id="${j}_bp_${i}" value="${escapeHtml(it.namaBarang || '')}"
+    placeholder="Ketik nama / kode barang…" autocomplete="off" spellcheck="false" role="combobox"
+    aria-autocomplete="list" aria-expanded="false" aria-controls="bpList"
+    oninput="bpFilter('${j}', ${i})" onfocus="bpOpen('${j}', ${i})" onclick="bpOpen('${j}', ${i})"
+    onkeydown="bpKey(event, '${j}', ${i})" onblur="bpBlur('${j}', ${i})"></div>`;
+}
+
+function bpEl() {
+  let el = $('bpList');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'bpList';
+    el.className = 'bp-list';
+    el.setAttribute('role', 'listbox');
+    el.hidden = true;
+    // Klik pilihan tidak boleh membuat input kehilangan fokus (blur menutup daftar)
+    el.addEventListener('mousedown', e => e.preventDefault());
+  }
+  return el;
+}
+
+function bpOpen(j, i) {
+  const inp = $(j + '_bp_' + i);
+  if (!inp) return;
+  const el = bpEl();
+  if (bp.j === j && bp.i === i && !el.hidden) return;
+  bp.j = j; bp.i = i;
+  inp.parentNode.appendChild(el);
+  inp.select();
+  bpRender('');
+}
+
+function bpFilter(j, i) {
+  if (bp.j !== j || bp.i !== i || bpEl().hidden) bpOpen(j, i);
+  bpRender(($(j + '_bp_' + i) || {}).value || '');
+}
+
+function _bpBisa(b) { return bp.j !== 'pj' || Number(b.StokSekarang) > 0; }
+
+function bpRender(q) {
+  const toks = String(q || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
+  let hasil = bpIndex().filter(x => toks.every(t => x.key.indexOf(t) !== -1)).map(x => x.b);
+  if (bp.j === 'pj') hasil.sort((a, b) => (_bpBisa(b) ? 1 : 0) - (_bpBisa(a) ? 1 : 0));  // stok ada dulu
+  hasil = hasil.slice(0, BP_MAX);
+  bp.items = hasil;
+  bp.active = hasil.findIndex(_bpBisa);
+  const el = bpEl();
+  el.innerHTML = hasil.length ? hasil.map((b, k) => {
+    const bisa = _bpBisa(b);
+    const meta = escapeHtml(b.KodeBarang) + (bp.j === 'pj' ? ' · stok ' + fmtNum(b.StokSekarang) : '') + (b.Satuan ? ' ' + escapeHtml(b.Satuan) : '');
+    return `<div class="bp-opt${k === bp.active ? ' active' : ''}${bisa ? '' : ' disabled'}" role="option" aria-selected="${k === bp.active}" onclick="bpChoose(${k})">
+      <span class="bp-nama">${escapeHtml(b.NamaBarang)}</span><span class="bp-meta">${meta}${bisa ? '' : ' · habis'}</span></div>`;
+  }).join('') : '<div class="bp-empty">Barang tidak ditemukan</div>';
+  el.hidden = false;
+  const inp = $(bp.j + '_bp_' + bp.i);
+  if (inp) inp.setAttribute('aria-expanded', 'true');
+}
+
+function bpMove(step) {
+  if (!bp.items.length) return;
+  let k = bp.active;
+  for (let n = 0; n < bp.items.length; n++) {
+    k = (k + step + bp.items.length) % bp.items.length;
+    if (_bpBisa(bp.items[k])) break;
+  }
+  bp.active = k;
+  const opts = bpEl().querySelectorAll('.bp-opt');
+  opts.forEach((o, x) => { o.classList.toggle('active', x === k); o.setAttribute('aria-selected', String(x === k)); });
+  if (opts[k]) opts[k].scrollIntoView({ block: 'nearest' });
+}
+
+function bpChoose(k) {
+  const b = bp.items[k];
+  if (!b) return;
+  if (!_bpBisa(b)) { showToast(b.NamaBarang + ': stok habis', 'warning'); return; }
+  const j = bp.j, i = bp.i;
+  bpClose();
+  if (j === 'pj') updatePjItem(i, 'kodeBarang', b.KodeBarang);
+  else updatePbItem(i, 'kodeBarang', b.KodeBarang);
+  focusSel(j + '_qty_' + i);
+}
+
+function bpClose() {
+  const el = $('bpList');
+  if (el) el.hidden = true;
+  const inp = bp.j ? $(bp.j + '_bp_' + bp.i) : null;
+  if (inp) inp.setAttribute('aria-expanded', 'false');
+  bp.j = null; bp.i = null;
+}
+
+// Isi input dikembalikan ke nama barang yang terpilih (teks pencarian yang belum dipilih dibuang)
+function bpRestore(j, i) {
+  const it = (j === 'pj' ? penjualanItems : pembelianItems)[i];
+  const inp = $(j + '_bp_' + i);
+  if (inp && it) inp.value = it.namaBarang || '';
+}
+
+function bpKey(e, j, i) {
+  const open = bp.j === j && bp.i === i && !bpEl().hidden;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!open) { bpOpen(j, i); return; }
+    bpMove(e.key === 'ArrowDown' ? 1 : -1);
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    if (open && bp.active >= 0) bpChoose(bp.active);
+    else if (!open) bpOpen(j, i);
+  } else if (e.key === 'Escape') {
+    if (open) { e.preventDefault(); e.stopPropagation(); bpClose(); bpRestore(j, i); }
+  } else if (e.key === 'Tab') {
+    bpClose();
+    bpRestore(j, i);
+  }
+}
+
+function bpBlur(j, i) {
+  setTimeout(() => {
+    const a = document.activeElement;
+    if (a && a.id === j + '_bp_' + i) return;
+    if (bp.j === j && bp.i === i) bpClose();
+    bpRestore(j, i);
+  }, 0);
+}
+
+function focusSel(id) {
+  const el = $(id);
+  if (!el) return;
+  el.focus();
+  if (typeof el.select === 'function') el.select();
+}
+
+// Fokus ke pencarian barang baris i. auto = dari membuka form: hanya di perangkat ber-mouse,
+// supaya keyboard HP tidak langsung muncul menutupi form.
+function focusItemPicker(j, i, auto) {
+  if (auto) {
+    if (window.matchMedia && matchMedia('(pointer: fine)').matches) setTimeout(() => focusSel(j + '_bp_' + i), 0);
+    return;
+  }
+  focusSel(j + '_bp_' + i);  // langsung (sinkron) supaya ketikan berikutnya tidak hilang
+}
+
+// Enter di Qty → Harga → Subtotal → baris berikutnya (baris baru bila di baris terakhir)
+function itemKey(e, j, i, field) {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  if (field === 'qty') { focusSel(j + '_harga_' + i); return; }
+  if (field === 'harga') { focusSel(j + '_sub_' + i); return; }
+  const items = j === 'pj' ? penjualanItems : pembelianItems;
+  if (i < items.length - 1) { focusItemPicker(j, i + 1); return; }
+  if (j === 'pj') addPenjualanItem(); else addPembelianItem();
+  focusItemPicker(j, items.length - 1);
 }
 
 function renderPembelianItems() {
-  const opts = barangOptionsHtml('beli');
+  bpClose();
   const rows = pembelianItems.map((it, i) => `
     <div class="item-row">
-      <div class="field item-name"><label>Barang</label>
-        <select onchange="updatePbItem(${i}, 'kodeBarang', this.value)">
-          <option value="">-- Pilih --</option>${opts}
-        </select>
-      </div>
-      <div class="field"><label>Qty</label><input type="number" step="0.01" min="0.01" value="${it.qty}" oninput="updatePbItem(${i}, 'qty', this.value)"></div>
-      <div class="field"><label>Harga Beli</label><input type="number" step="0.01" min="0" value="${fmtNumPlain(it.hargaBeli)}" oninput="updatePbItem(${i}, 'hargaBeli', this.value)" id="pb_harga_${i}"></div>
-      <div class="field"><label>Subtotal *</label><input type="number" step="1" min="0" value="${Math.round(it.qty * it.hargaBeli)}" oninput="updatePbItem(${i}, 'subTotal', this.value)" id="pb_sub_${i}"></div>
-      <button class="btn-icon" onclick="removePembelianItem(${i})">×</button>
+      <div class="field item-name"><label>Barang</label>${bpInputHtml('pb', i, it)}</div>
+      <div class="field"><label>Qty</label><input type="number" step="0.01" min="0.01" value="${it.qty}" oninput="updatePbItem(${i}, 'qty', this.value)" onkeydown="itemKey(event, 'pb', ${i}, 'qty')" id="pb_qty_${i}"></div>
+      <div class="field"><label>Harga Beli</label><input type="number" step="0.01" min="0" value="${fmtNumPlain(it.hargaBeli)}" oninput="updatePbItem(${i}, 'hargaBeli', this.value)" onkeydown="itemKey(event, 'pb', ${i}, 'harga')" id="pb_harga_${i}"></div>
+      <div class="field"><label>Subtotal *</label><input type="number" step="1" min="0" value="${Math.round(it.qty * it.hargaBeli)}" oninput="updatePbItem(${i}, 'subTotal', this.value)" onkeydown="itemKey(event, 'pb', ${i}, 'sub')" id="pb_sub_${i}"></div>
+      <button class="btn-icon" onclick="removePembelianItem(${i})" aria-label="Hapus item">×</button>
     </div>
   `).join('');
   $('pbItems').innerHTML = rows;
-  const selects = document.querySelectorAll('#pbItems select');
-  pembelianItems.forEach((it, i) => {
-    if (selects[i]) selects[i].value = it.kodeBarang;
-  });
   calcPembelianTotal();
 }
 
 function updatePbItem(idx, field, value) {
   if (field === 'kodeBarang') {
+    // Hanya baris ini yang diperbarui (tanpa render ulang semua baris → fokus & isian aman)
     pembelianItems[idx].kodeBarang = value;
     const b = state.barangCache.find(x => x.KodeBarang === value);
     pembelianItems[idx].namaBarang = b ? b.NamaBarang : '';
-    renderPembelianItems();
+    bpRestore('pb', idx);
+    calcPembelianTotal();
   } else if (field === 'qty') {
     // Ubah qty → hitung ulang subtotal dari (qty × harga)
     pembelianItems[idx].qty = Number(value) || 0;
@@ -1846,21 +2345,77 @@ async function savePembelian() {
     metodeBayar: $('pb_metode').value,
     catatan: $('pb_catatan').value.trim()
   };
-  // Jika sedang edit (pembelianEditId terisi), panggil updatePembelian
-  const isEdit = !!window.pembelianEditId;
-  const res = isEdit
-    ? await api('updatePembelian', window.pembelianEditId, data)
-    : await api('addPembelian', data);
-  if (res && res.success) {
-    showToast(res.message, 'success');
-    window.pembelianEditId = null;
-    closeModal();
-    refreshBarangCache();
-    softReload(loadPembelian);
-  } else {
-    showToast(res ? res.message : 'Error', 'danger');
+  // Jika sedang edit (pembelianEditId terisi), panggil updatePembelian (tetap menunggu server)
+  if (window.pembelianEditId) {
+    const res = await api('updatePembelian', window.pembelianEditId, data);
+    if (res && res.success) {
+      showToast(res.message, 'success');
+      window.pembelianEditId = null;
+      closeModal();
+      refreshBarangCache();
+      softReload(loadPembelian);
+    } else {
+      showToast(res ? res.message : 'Error', 'danger');
+    }
+    return;
   }
+
+  // Pembelian baru: simpan di latar — form langsung tutup, baris & stok langsung diperbarui
+  const cid = clientId('PB');
+  data.clientId = cid;
+  const subtotal = items.reduce((s, it) => s + it.subTotal, 0);
+  const total = subtotal + data.biayaLain;
+  const sisa = total - data.totalBayar;
+  const stokDelta = {};
+  items.forEach(it => { stokDelta[it.kodeBarang] = (stokDelta[it.kodeBarang] || 0) + it.qty; });
+  const row = {
+    IDPembelian: cid, Tanggal: data.tanggal || todayStr(), Supplier: data.supplier,
+    Subtotal: subtotal, BiayaLain: data.biayaLain, Total: total, TotalBayar: data.totalBayar,
+    SisaTagihan: sisa, StatusBayar: sisa > 0 ? 'Belum Lunas' : 'Lunas', MetodeBayar: data.metodeBayar,
+    Catatan: data.catatan, DibuatOleh: state.user.username, StatusRecord: 'Aktif', _pending: true
+  };
+  queueAdd({
+    kind: 'pembelian', fn: 'addPembelian', cid: cid, args: [data], row: row, stokDelta: stokDelta,
+    label: 'Pembelian ' + fmtRp(total) + (data.supplier ? ' — ' + data.supplier : '')
+  });
+  closeModal();
+  applyStokDelta(stokDelta);
+  if ($('pembelianBody')) renderPembelianTable();
+  showToast('Pembelian dicatat, menyimpan di latar…', 'success');
 }
+
+// Isi ulang form Pembelian Baru dari data transaksi yang gagal disimpan
+async function reopenPembelian(data) {
+  await showAddPembelianModal({ noFocus: true });
+  if (!$('pbItems')) return;
+  pembelianItems = (data.items || []).map(it => Object.assign({}, it));
+  if (!pembelianItems.length) pembelianItems.push({ kodeBarang: '', namaBarang: '', qty: 1, hargaBeli: 0, subTotal: 0 });
+  $('pb_tanggal').value = data.tanggal || todayStr();
+  $('pb_supplier').value = data.supplier || '';
+  $('pb_biaya').value = data.biayaLain || 0;
+  $('pb_bayar').value = data.totalBayar || 0;
+  $('pb_metode').value = data.metodeBayar || 'Tunai';
+  $('pb_catatan').value = data.catatan || '';
+  renderPembelianItems();
+}
+
+queueHandlers.pembelian = {
+  done(job, res) {
+    if (res.row && $('pembelianBody')) sisipkanBarisPembelian(res.row);
+    else if (res.row) cachePatch(cacheKey('getPembelian', [defaultDariStr(), '', false]), v => sisipkanBaris(v.data, res.row, 'IDPembelian'));
+    else if ($('pembelianBody')) softReload(loadPembelian);  // ulangan yang sudah tercatat (tanpa row)
+  },
+  failed() {
+    refreshBarangCache();
+    if ($('pembelianBody')) renderPembelianTable();
+  },
+  requeued() { if ($('pembelianBody')) renderPembelianTable(); },
+  reopen(job) {
+    const d = Object.assign({}, job.args[0]);
+    delete d.clientId; delete d.ulang;
+    reopenPembelian(d);
+  }
+};
 
 async function showPembelianDetail(id) {
   console.log('[showPembelianDetail] id:', id);
@@ -1952,13 +2507,16 @@ async function loadPenjualan() {
 
 function renderPenjualanTable() {
   const isAdmin = state.user && state.user.role === 'Admin';
-  if (penjualanData.length === 0) {
+  // + penjualan yang masih di antrean simpan (belum ada di data server)
+  const semua = gabungAntrean('penjualan', penjualanData, 'IDPenjualan',
+    $('pjDari') ? $('pjDari').value : '', $('pjSampai') ? $('pjSampai').value : '');
+  if (semua.length === 0) {
     $('penjualanBody').innerHTML = '<div class="card"><div class="empty-state"><div class="icon">🧾</div>Belum ada penjualan</div></div>';
     return;
   }
   const q = ($('pjSearch') ? $('pjSearch').value : '').trim().toLowerCase();
   const status = $('pjStatus') ? $('pjStatus').value : '';
-  const data = penjualanData.filter(p =>
+  const data = semua.filter(p =>
     (!q || String(p.Pelanggan || 'Umum').toLowerCase().includes(q)) &&
     (!status || p.StatusBayar === status)
   );
@@ -1967,6 +2525,20 @@ function renderPenjualanTable() {
     return;
   }
   const rows = data.map(p => {
+    if (p._pending) {
+      return `
+    <tr class="row-pending">
+      <td class="font-mono text-xs">${escapeHtml(p.IDPenjualan)}</td>
+      <td>${p.Tanggal}</td>
+      <td>${escapeHtml(p.Pelanggan || 'Umum')}</td>
+      <td class="num fw-600">${fmtRp(p.Total)}</td>
+      <td class="num text-muted">…</td>
+      <td class="num">${fmtRp(p.SisaTagihan)}</td>
+      <td><span class="badge ${p.StatusBayar === 'Lunas' ? 'success' : 'warning'}">${p.StatusBayar}</span></td>
+      <td class="text-xs text-muted">${escapeHtml(p.DibuatOleh || '')}</td>
+      <td><span class="pending-note">menyimpan…</span></td>
+    </tr>`;
+    }
     const isDeleted = p.StatusRecord === 'Dihapus';
     const rowStyle = isDeleted ? 'style="opacity:0.5; background:var(--surface-3);"' : '';
     const actions = [
@@ -2013,18 +2585,16 @@ function renderPenjualanTable() {
   `;
 }
 
-async function showAddPenjualanModal() {
+async function showAddPenjualanModal(opts) {
   window.penjualanEditId = null;
   window.penjualanEditQty = {};
   penjualanItems = [];
-  // Form dibuka langsung dari cache barang; stok disegarkan di latar belakang.
+  // Form dibuka langsung dari cache barang (prefetch); stok disegarkan di latar belakang.
   // Stok tetap divalidasi ulang di server (FIFO) saat simpan.
-  if (state.barangCache.length === 0) {
-    const res = await api('getBarang');
-    if (res && res.success) state.barangCache = res.data;
-  } else {
-    refreshBarangCache().then(r => { if (r && r.success) refreshPenjualanFormStok(); });
-  }
+  const dariCache = state.barangCache.length > 0 || !!cacheGet(cacheKey('getBarang', []));
+  await ensureBarangCache();
+  // Saat antrean masih mengirim, stok server belum final → stok lokal (sudah dikurangi) dipakai dulu
+  if (dariCache && !queueActive().length) refreshBarangCache().then(r => { if (r && r.success) refreshPenjualanFormStok(); });
   const aktif = state.barangCache.filter(b => b.Status === 'Aktif' && b.StokSekarang > 0);
   if (aktif.length === 0) {
     showToast('Tidak ada barang dengan stok. Lakukan pembelian dulu.', 'warning');
@@ -2033,6 +2603,7 @@ async function showAddPenjualanModal() {
   const html = buildPenjualanFormHtml({ title: 'Simpan Penjualan' });
   openModal('Penjualan Baru', html, { large: true });
   addPenjualanItem();
+  if (!(opts && opts.noFocus)) focusItemPicker('pj', 0, true);
 }
 
 async function showEditPenjualanModal(id) {
@@ -2045,7 +2616,7 @@ async function showEditPenjualanModal(id) {
   (res.detail || []).forEach(d => {
     window.penjualanEditQty[d.KodeBarang] = (window.penjualanEditQty[d.KodeBarang] || 0) + Number(d.Qty);
   });
-  if (resB && resB.success) state.barangCache = resB.data;
+  if (resB && resB.success) setBarangCache(resB.data);
   // Pre-fill items. Stok yang tampil = stok sekarang + qty item ini
   // (qty ini akan dirollback ke lot ketika save)
   penjualanItems = (res.detail || []).map(d => {
@@ -2132,40 +2703,43 @@ function removePenjualanItem(idx) {
   renderPenjualanItems();
 }
 
+function _pjStokLabel(it) {
+  return 'Barang' + (it.stok ? ' (stok ' + fmtNum(it.stok) + ')' : '');
+}
+
 function renderPenjualanItems() {
-  const opts = barangOptionsHtml('jual');
+  bpClose();
   const rows = penjualanItems.map((it, i) => `
     <div class="item-row">
-      <div class="field item-name"><label>Barang ${it.stok ? `(stok ${fmtNum(it.stok)})` : ''}</label>
-        <select onchange="updatePjItem(${i}, 'kodeBarang', this.value)">
-          <option value="">-- Pilih --</option>${opts}
-        </select>
-      </div>
-      <div class="field"><label>Qty</label><input type="number" step="0.01" min="0.01" max="${it.stok || ''}" value="${it.qty}" oninput="updatePjItem(${i}, 'qty', this.value)"></div>
-      <div class="field"><label>Harga Jual</label><input type="number" step="0.01" min="0" value="${fmtNumPlain(it.hargaJual)}" oninput="updatePjItem(${i}, 'hargaJual', this.value)" id="pj_harga_${i}"></div>
-      <div class="field"><label>Subtotal *</label><input type="number" step="1" min="0" value="${Math.round(it.qty * it.hargaJual)}" oninput="updatePjItem(${i}, 'subTotal', this.value)" id="pj_sub_${i}"></div>
-      <button class="btn-icon" onclick="removePenjualanItem(${i})">×</button>
+      <div class="field item-name"><label id="pj_lbl_${i}">${escapeHtml(_pjStokLabel(it))}</label>${bpInputHtml('pj', i, it)}</div>
+      <div class="field"><label>Qty</label><input type="number" step="0.01" min="0.01" max="${it.stok || ''}" value="${it.qty}" oninput="updatePjItem(${i}, 'qty', this.value)" onkeydown="itemKey(event, 'pj', ${i}, 'qty')" id="pj_qty_${i}"></div>
+      <div class="field"><label>Harga Jual</label><input type="number" step="0.01" min="0" value="${fmtNumPlain(it.hargaJual)}" oninput="updatePjItem(${i}, 'hargaJual', this.value)" onkeydown="itemKey(event, 'pj', ${i}, 'harga')" id="pj_harga_${i}"></div>
+      <div class="field"><label>Subtotal *</label><input type="number" step="1" min="0" value="${Math.round(it.qty * it.hargaJual)}" oninput="updatePjItem(${i}, 'subTotal', this.value)" onkeydown="itemKey(event, 'pj', ${i}, 'sub')" id="pj_sub_${i}"></div>
+      <button class="btn-icon" onclick="removePenjualanItem(${i})" aria-label="Hapus item">×</button>
     </div>
   `).join('');
   $('pjItems').innerHTML = rows;
-  const selects = document.querySelectorAll('#pjItems select');
-  penjualanItems.forEach((it, i) => {
-    if (selects[i]) selects[i].value = it.kodeBarang;
-  });
   calcPenjualanTotal();
 }
 
 function updatePjItem(idx, field, value) {
   if (field === 'kodeBarang') {
-    penjualanItems[idx].kodeBarang = value;
+    // Hanya baris ini yang diperbarui (tanpa render ulang semua baris → fokus & isian aman)
+    const it = penjualanItems[idx];
+    it.kodeBarang = value;
     const b = state.barangCache.find(x => x.KodeBarang === value);
     if (b) {
-      penjualanItems[idx].namaBarang = b.NamaBarang;
-      penjualanItems[idx].hargaJual = Number(b.HargaJual) || 0;
-      penjualanItems[idx].stok = Number(b.StokSekarang) || 0;
-      penjualanItems[idx].subTotal = penjualanItems[idx].qty * penjualanItems[idx].hargaJual;
+      it.namaBarang = b.NamaBarang;
+      it.hargaJual = Number(b.HargaJual) || 0;
+      it.stok = Number(b.StokSekarang) || 0;
+      it.subTotal = Math.round(it.qty * it.hargaJual * 100) / 100;
     }
-    renderPenjualanItems();
+    if ($('pj_lbl_' + idx)) $('pj_lbl_' + idx).textContent = _pjStokLabel(it);
+    if ($('pj_qty_' + idx)) $('pj_qty_' + idx).max = it.stok || '';
+    if ($('pj_harga_' + idx)) $('pj_harga_' + idx).value = fmtNumPlain(it.hargaJual);
+    if ($('pj_sub_' + idx)) $('pj_sub_' + idx).value = Math.round(it.subTotal);
+    bpRestore('pj', idx);
+    calcPenjualanTotal();
   } else if (field === 'qty') {
     penjualanItems[idx].qty = Number(value) || 0;
     const it = penjualanItems[idx];
@@ -2251,29 +2825,96 @@ async function savePenjualan() {
     metodeBayar: $('pj_metode').value,
     catatan: $('pj_catatan').value.trim()
   };
-  const isEdit = !!window.penjualanEditId;
-  const res = isEdit
-    ? await api('updatePenjualan', window.penjualanEditId, data)
-    : await api('addPenjualan', data);
-  if (res && res.success) {
-    showToast((isEdit ? 'Penjualan diupdate' : 'Penjualan disimpan') + (res.laba != null ? '. Laba: ' + fmtRp(res.laba) : ''), 'success');
-    const savedId = window.penjualanEditId || res.idPenjualan;
-    window.penjualanEditId = null;
-    closeModal();
-    // Stok: pakai stok baru dari server bila ada (tanpa getBarang); edit tetap menyegarkan penuh
-    if (res.stokBaru) applyStokBaru(res.stokBaru);
-    else refreshBarangCache();
-    // Baris baru langsung tampil di daftar, lalu daftar disinkronkan diam-diam di latar
-    if (!isEdit && res.row) sisipkanBarisPenjualan(res.row);
-    softReload(loadPenjualan);
-    if (!isEdit && savedId) {
-      if (res.resi && res.resi.header) renderResi(res.resi.header, res.resi.detail, state.settings);
-      else showResi(savedId);
+  // Edit (admin): tetap menunggu server (rollback stok lama + alokasi ulang)
+  if (window.penjualanEditId) {
+    const res = await api('updatePenjualan', window.penjualanEditId, data);
+    if (res && res.success) {
+      showToast('Penjualan diupdate' + (res.laba != null ? '. Laba: ' + fmtRp(res.laba) : ''), 'success');
+      window.penjualanEditId = null;
+      closeModal();
+      if (res.stokBaru) applyStokBaru(res.stokBaru);
+      else refreshBarangCache();
+      softReload(loadPenjualan);
+    } else {
+      showToast(res ? res.message : 'Error', 'danger');
     }
-  } else {
-    showToast(res ? res.message : 'Error', 'danger');
+    return;
   }
+
+  // Penjualan baru: simpan di latar. Resi & baris daftar langsung tampil dengan ID final (clientId),
+  // stok lokal langsung dikurangi supaya penjualan berikutnya dicek dengan stok yang benar.
+  const cid = clientId('PJ');
+  data.clientId = cid;
+  const total = subtotalInput - data.diskon + data.biayaLain;
+  const sisa = total - data.totalBayar;
+  const stokDelta = {};
+  Object.keys(qtyPerKode).forEach(k => { stokDelta[k] = -qtyPerKode[k]; });
+  const header = {
+    IDPenjualan: cid, Tanggal: data.tanggal || todayStr(), Pelanggan: data.pelanggan || 'Umum',
+    Subtotal: subtotalInput, Diskon: data.diskon, BiayaLain: data.biayaLain, Total: total,
+    TotalHPP: null, LabaKotor: null, TotalBayar: data.totalBayar, SisaTagihan: sisa,
+    StatusBayar: sisa > 0 ? 'Belum Lunas' : 'Lunas', MetodeBayar: data.metodeBayar, Catatan: data.catatan,
+    DibuatOleh: state.user.username, StatusRecord: 'Aktif', _pending: true
+  };
+  const detail = items.map((it, i) => ({
+    IDPenjualan: cid, NoUrut: i + 1, KodeBarang: it.kodeBarang, NamaBarang: it.namaBarang,
+    Qty: it.qty, HargaJual: it.hargaJual, SubTotal: it.subTotal
+  }));
+  queueAdd({
+    kind: 'penjualan', fn: 'addPenjualan', cid: cid, args: [data], row: header, stokDelta: stokDelta,
+    label: 'Penjualan ' + fmtRp(total) + ' — ' + (data.pelanggan || 'Umum')
+  });
+  closeModal();
+  applyStokDelta(stokDelta);
+  if ($('penjualanBody')) renderPenjualanTable();
+  renderResi(header, detail, state.settings, { pending: true });
 }
+
+// Isi ulang form Penjualan Baru dari data transaksi yang gagal disimpan
+async function reopenPenjualan(data) {
+  await showAddPenjualanModal({ noFocus: true });
+  if (!$('pjItems')) return;
+  penjualanItems = (data.items || []).map(it => {
+    const b = state.barangCache.find(x => x.KodeBarang === it.kodeBarang);
+    return Object.assign({}, it, { stok: b ? Number(b.StokSekarang) || 0 : 0 });
+  });
+  if (!penjualanItems.length) penjualanItems.push({ kodeBarang: '', namaBarang: '', qty: 1, hargaJual: 0, subTotal: 0, stok: 0 });
+  $('pj_tanggal').value = data.tanggal || todayStr();
+  $('pj_pelanggan').value = data.pelanggan || '';
+  $('pj_diskon').value = data.diskon || 0;
+  $('pj_biaya').value = data.biayaLain || 0;
+  $('pj_bayar').value = data.totalBayar || 0;
+  $('pj_metode').value = data.metodeBayar || 'Tunai';
+  $('pj_catatan').value = data.catatan || '';
+  renderPenjualanItems();
+}
+
+queueHandlers.penjualan = {
+  done(job, res) {
+    if (res.stokBaru) applyStokBaru(res.stokBaru);
+    if (res.row && $('penjualanBody')) sisipkanBarisPenjualan(res.row);
+    else if (res.row) cachePatch(cacheKey('getPenjualan', [defaultDariStr(), '', false]), v => sisipkanBaris(v.data, res.row, 'IDPenjualan'));
+    else if ($('penjualanBody')) softReload(loadPenjualan);  // ulangan yang sudah tercatat (tanpa row)
+    // Resi yang masih terbuka: tanda "menyimpan…" diganti status tersimpan
+    const note = $('receiptPending');
+    if (note && note.getAttribute('data-id') === job.cid) note.textContent = '✓ Tersimpan di server';
+  },
+  failed(job) {
+    refreshBarangCache();
+    if ($('penjualanBody')) renderPenjualanTable();
+    const note = $('receiptPending');
+    if (note && note.getAttribute('data-id') === job.cid) {
+      note.textContent = '✕ Gagal disimpan — lihat Antrean Simpan';
+      note.style.color = 'var(--danger)';
+    }
+  },
+  requeued() { if ($('penjualanBody')) renderPenjualanTable(); },
+  reopen(job) {
+    const d = Object.assign({}, job.args[0]);
+    delete d.clientId; delete d.ulang;
+    reopenPenjualan(d);
+  }
+};
 
 async function confirmDeletePenjualan(id) {
   if (!confirm('Hapus penjualan ' + id + '?\n\nStok dikembalikan ke lot asal dan piutangnya dihapus.\nBaris penjualan tetap tersimpan untuk audit, tetapi TIDAK bisa di-restore — kalau keliru, input ulang sebagai penjualan baru.')) return;
@@ -2323,8 +2964,9 @@ async function showResi(id) {
 
 // Tampilkan resi dari data yang sudah ada (tanpa panggilan server). Setelah simpan penjualan
 // baru, data resi ikut dikirim addPenjualan → resi langsung muncul tanpa loading kedua.
-function renderResi(header, detail, settings) {
+function renderResi(header, detail, settings, opts) {
   const h = header;
+  const pending = opts && opts.pending;
   const items = detail || [];
   const s = settings || {};
   const itemRows = items.map(d => `
@@ -2364,6 +3006,7 @@ function renderResi(header, detail, settings) {
         ${s.footerResi ? `<div style="margin-top:4px;">${escapeHtml(s.footerResi)}</div>` : ''}
       </div>
     </div>
+    ${pending ? `<div class="receipt-pending" id="receiptPending" data-id="${escapeHtml(h.IDPenjualan)}" role="status">Menyimpan ke server di latar… resi bisa langsung dicetak.</div>` : ''}
     <div class="receipt-actions">
       <button class="btn-secondary" onclick="window.print()">🖨 Print</button>
       <button class="btn-secondary" onclick="closeModal()">Tutup</button>
@@ -3463,8 +4106,16 @@ async function renderCekHarian() {
   `;
   cekDirty = false;
   window._cekPending = null;
-  // Hanya ketikan user yang menandai form "kotor" (perubahan oleh program tidak memicu event input)
-  $('cekBody').addEventListener('input', () => { if (cekHarianTab === 'cek') cekDirty = true; });
+  // Hanya ketikan user yang menandai form "kotor" (perubahan oleh program tidak memicu event input).
+  // Field yang diketik juga disimpan sebagai draft (localStorage) agar tidak hilang saat pindah menu.
+  $('cekBody').addEventListener('input', e => {
+    if (cekHarianTab !== 'cek') return;
+    cekDirty = true;
+    const t = e.target;
+    const f = t && t.getAttribute ? (t.getAttribute('data-draft') || t.getAttribute('data-draft-text')) : null;
+    if (f) saveCekDraftField(f, t.value);
+  });
+  $('cekBody').addEventListener('keydown', cekEnterNav);
   if (cekHarianTab === 'cek') await loadCekHarian();
   else await loadCekHistory();
 }
@@ -3492,7 +4143,7 @@ function showCekUpdateBanner(data) {
   if ($('cekUpdateBanner') || !$('cekBody')) return;
   $('cekBody').insertAdjacentHTML('afterbegin',
     '<div id="cekUpdateBanner" class="cek-update-banner"><span>Data sistem berubah sejak form ini dibuka.</span>' +
-    '<button class="btn-sm btn-secondary" onclick="applyCekPending()">Muat data terbaru (isian direset)</button></div>');
+    '<button class="btn-sm btn-secondary" onclick="applyCekPending()">Muat data terbaru (isian tetap)</button></div>');
 }
 
 function applyCekPending() {
@@ -3549,6 +4200,7 @@ async function bagiLabaRealisasiClick() {
 
 function renderCekForm() {
   const d = cekData;
+  const draft = applyCekDraft(d);  // isian yang pernah diketik (tanggal cek sama) dipulihkan
   const bk = d.breakdownKas;
 
   // Initialize aktual values = laporan values (user akan adjust)
@@ -3720,7 +4372,7 @@ function renderCekForm() {
         </div>
         <div class="field">
           <label>Saldo Aktual (Fisik) *</label>
-          <input type="number" id="cek_saldo_aktual" value="${d.saldoKasAktual}" oninput="updateCekKasSelisih()">
+          <input type="number" id="cek_saldo_aktual" value="${d.saldoKasAktual}" oninput="updateCekKasSelisih()" data-draft="kas" enterkeyhint="next">
         </div>
         <div class="field">
           <label>Selisih</label>
@@ -3755,7 +4407,7 @@ function renderCekForm() {
               <div class="text-right font-mono">${fmtNum(it.stokLaporan)}</div>
               <div>
                 <input type="number" step="0.01" min="0" value="${it.stokAktual}"
-                  oninput="updateCekStokAktual(${i}, this.value)" class="font-mono">
+                  oninput="updateCekStokAktual(${i}, this.value)" class="font-mono" data-draft="stok:${escapeHtml(it.kode)}" enterkeyhint="next">
               </div>
               <div class="text-right font-mono" id="cek_stok_selisih_${i}">${fmtNum(0)}</div>
               <div class="text-right font-mono text-muted">${fmtRp(it.nilaiLaporan)}</div>
@@ -3796,7 +4448,7 @@ function renderCekForm() {
             <div class="text-right font-mono">${fmtRp(h.sisaLaporan)}</div>
             <div>
               <input type="number" min="0" value="${h.sisaAktual}"
-                oninput="updateCekHutangAktual(${i}, this.value)" class="font-mono">
+                oninput="updateCekHutangAktual(${i}, this.value)" class="font-mono" data-draft="hutang:${escapeHtml(h.id)}" enterkeyhint="next">
             </div>
             <div class="text-right font-mono" id="cek_hutang_selisih_${i}">${fmtRp(0)}</div>
           </div>
@@ -3835,7 +4487,7 @@ function renderCekForm() {
             <div class="text-right font-mono">${fmtRp(p.sisaLaporan)}</div>
             <div>
               <input type="number" min="0" value="${p.sisaAktual}"
-                oninput="updateCekPiutangAktual(${i}, this.value)" class="font-mono">
+                oninput="updateCekPiutangAktual(${i}, this.value)" class="font-mono" data-draft="piutang:${escapeHtml(p.id)}" enterkeyhint="next">
             </div>
             <div class="text-right font-mono" id="cek_piutang_selisih_${i}">${fmtRp(0)}</div>
           </div>
@@ -3851,11 +4503,12 @@ function renderCekForm() {
     <div class="card mb-4">
       <div class="card-header"><div class="card-title">📝 Catatan Cek Harian</div></div>
       <div class="field">
-        <textarea id="cek_catatan" rows="3" placeholder="Misal: ada selisih stok karena barang rusak, dll"></textarea>
+        <textarea id="cek_catatan" rows="3" placeholder="Misal: ada selisih stok karena barang rusak, dll" data-draft-text="catatan"></textarea>
       </div>
     </div>
 
     <div style="display:flex; gap:10px; justify-content:flex-end; flex-wrap:wrap; padding:8px 0 24px;">
+      ${draft ? '<button class="btn-secondary" onclick="resetCekIsian()">↺ Kosongkan isian</button>' : ''}
       <button class="btn-secondary" onclick="renderCekHarian()">🔄 Refresh</button>
       <button class="btn-primary" onclick="submitCekHarian()">💾 Simpan Hasil Cek</button>
     </div>
@@ -3867,7 +4520,8 @@ function renderCekForm() {
     if (/^[−–-]\s/.test(t)) r.classList.add('neg');
     else if (/^\+\s/.test(t)) r.classList.add('pos');
   });
-  // Hitung selisih awal (pasti 0 karena aktual = laporan)
+  if (draft && draft.f.catatan && $('cek_catatan')) $('cek_catatan').value = draft.f.catatan;
+  // Hitung selisih awal (0 bila aktual = laporan; draft yang dipulihkan langsung terlihat selisihnya)
   updateCekKasSelisih();
   cekData.inventory.forEach((_, i) => updateCekStokAktual(i, cekData.inventory[i].stokAktual));
   cekData.hutang.forEach((_, i) => updateCekHutangAktual(i, cekData.hutang[i].sisaAktual));
@@ -3983,20 +4637,103 @@ async function submitCekHarian() {
     }))
   };
 
-  const res = await api('saveCekHarian', payload);
-  if (res && res.success) {
-    showToast('Cek harian berhasil disimpan: ' + res.idCek, 'success');
-    cekHarianTab = 'history';
-    renderCekHarian();
-  } else {
-    showToast(res ? res.message : 'Error', 'danger');
-  }
+  // Simpan di latar: langsung pindah ke Riwayat dengan baris "menyimpan…"
+  const cid = clientId('CK');
+  payload.clientId = cid;
+  const row = {
+    IDCek: cid, Tanggal: payload.tanggal || todayStr(),
+    SaldoKasLaporan: payload.saldoKasLaporan, SaldoKasAktual: payload.saldoKasAktual,
+    SelisihKas: payload.saldoKasAktual - payload.saldoKasLaporan,
+    NilaiStokLaporan: payload.totalNilaiStokLaporan, NilaiStokAktual: payload.totalNilaiStokAktual,
+    SelisihStok: payload.totalNilaiStokAktual - payload.totalNilaiStokLaporan,
+    TotalHutangLaporan: payload.totalHutangLaporan, TotalHutangAktual: payload.totalHutangAktual,
+    SelisihHutang: payload.totalHutangAktual - payload.totalHutangLaporan,
+    TotalPiutangLaporan: payload.totalPiutangLaporan, TotalPiutangAktual: payload.totalPiutangAktual,
+    SelisihPiutang: payload.totalPiutangAktual - payload.totalPiutangLaporan,
+    Catatan: payload.catatan, DibuatOleh: state.user.username, _pending: true
+  };
+  queueAdd({ kind: 'cek', fn: 'saveCekHarian', cid: cid, args: [payload], row: row, label: 'Cek harian ' + row.Tanggal });
+  clearCekDraft();
+  cekDirty = false;
+  showToast('Cek harian dicatat, menyimpan di latar…', 'success');
+  cekHarianTab = 'history';
+  renderCekHarian();
 }
 
+// ===== DRAFT CEK HARIAN =====
+// Isian yang diketik (hanya field yang disentuh user, ditandai data-draft) disimpan ke localStorage
+// supaya tidak hilang saat pindah menu / refresh. Berlaku untuk tanggal cek yang sama.
+function _cekDraftKey() {
+  return state.user ? 'fm_cekdraft_' + String(state.user.username).toLowerCase() : null;
+}
+
+function loadCekDraft(tanggalCek) {
+  const k = _cekDraftKey();
+  if (!k) return null;
+  try {
+    const d = JSON.parse(localStorage.getItem(k) || 'null');
+    if (d && d.tanggal === tanggalCek && d.f) return d;
+    if (d) localStorage.removeItem(k);  // draft hari lain dibuang
+  } catch (e) {}
+  return null;
+}
+
+function saveCekDraftField(field, value) {
+  const k = _cekDraftKey();
+  if (!k || !cekData) return;
+  const d = loadCekDraft(cekData.tanggalCek) || { tanggal: cekData.tanggalCek, f: {} };
+  d.f[field] = value;
+  try { localStorage.setItem(k, JSON.stringify(d)); } catch (e) {}
+}
+
+function clearCekDraft() {
+  const k = _cekDraftKey();
+  if (k) try { localStorage.removeItem(k); } catch (e) {}
+}
+
+function resetCekIsian() {
+  if (!confirm('Kosongkan semua isian cek harian yang sudah diketik?')) return;
+  clearCekDraft();
+  renderCekHarian();
+}
+
+// Terapkan draft ke cekData sebelum form dirender
+function applyCekDraft(d) {
+  const draft = loadCekDraft(d.tanggalCek);
+  if (!draft) return null;
+  const f = draft.f;
+  const num = v => Number(v) || 0;
+  if (f.kas != null && f.kas !== '') d.saldoKasAktual = num(f.kas);
+  d.inventory.forEach(it => { const v = f['stok:' + it.kode]; if (v != null && v !== '') it.stokAktual = num(v); });
+  d.hutang.forEach(h => { const v = f['hutang:' + h.id]; if (v != null && v !== '') h.sisaAktual = num(v); });
+  d.piutang.forEach(p => { const v = f['piutang:' + p.id]; if (v != null && v !== '') p.sisaAktual = num(v); });
+  return draft;
+}
+
+// Enter di input angka Cek Harian → pindah ke input berikutnya (hitung stok cepat)
+function cekEnterNav(e) {
+  if (e.key !== 'Enter' || !e.target.matches('#cekBody input[data-draft]')) return;
+  e.preventDefault();
+  const all = Array.from(document.querySelectorAll('#cekBody input[data-draft]'));
+  const next = all[all.indexOf(e.target) + 1];
+  if (next) { next.focus(); next.select(); }
+  else if ($('cek_catatan')) $('cek_catatan').focus();
+}
+
+let cekHistoryData = [];
 async function loadCekHistory() {
   return apiCached('getCekHarianHistory', res => {
-  if (!res || !res.success) return;
-  if (res.data.length === 0) {
+    if (!res || !res.success) return;
+    cekHistoryData = res.data;
+    renderCekHistory();
+  });
+}
+
+function renderCekHistory() {
+  if (!$('cekBody') || cekHarianTab !== 'history') return;
+  // + cek harian yang masih di antrean simpan
+  const data = gabungAntrean('cek', cekHistoryData, 'IDCek');
+  if (data.length === 0) {
     $('cekBody').innerHTML = '<div class="card"><div class="empty-state"><div class="icon">📜</div>Belum ada riwayat cek harian</div></div>';
     return;
   }
@@ -4006,8 +4743,8 @@ async function loadCekHistory() {
     const sign = num >= 0 ? '+' : '';
     return `<span class="${cls}">${sign}${fmtRp(num)}</span>`;
   };
-  const rows = res.data.map(d => `
-    <tr>
+  const rows = data.map(d => `
+    <tr${d._pending ? ' class="row-pending"' : ''}>
       <td class="font-mono text-xs">${escapeHtml(d.IDCek)}</td>
       <td>${d.Tanggal}</td>
       <td class="num">${fmtRp(d.SaldoKasLaporan)}</td>
@@ -4017,7 +4754,7 @@ async function loadCekHistory() {
       <td class="num">${fmtSelisih(d.SelisihHutang)}</td>
       <td class="num">${fmtSelisih(d.SelisihPiutang)}</td>
       <td class="text-xs text-muted">${escapeHtml(d.DibuatOleh || '')}</td>
-      <td><button class="btn-sm btn-secondary" onclick='showCekDetail(${jsArg(d.IDCek)})'>Detail</button></td>
+      <td>${d._pending ? '<span class="pending-note">menyimpan…</span>' : `<button class="btn-sm btn-secondary" onclick='showCekDetail(${jsArg(d.IDCek)})'>Detail</button>`}</td>
     </tr>
   `).join('');
   $('cekBody').innerHTML = `
@@ -4031,8 +4768,20 @@ async function loadCekHistory() {
       <tbody>${rows}</tbody>
     </table></div></div>
   `;
-  });
 }
+
+queueHandlers.cek = {
+  done(job, res) {
+    if (res.row) {
+      sisipkanBaris(cekHistoryData, res.row, 'IDCek');
+      cachePatch(cacheKey('getCekHarianHistory', []), v => sisipkanBaris(v.data, res.row, 'IDCek'));
+    }
+    renderCekHistory();
+    showToast('Cek harian tersimpan: ' + job.cid, 'success');
+  },
+  failed() { renderCekHistory(); },
+  requeued() { renderCekHistory(); }
+};
 
 async function showCekDetail(idCek) {
   const res = await api('getCekHarianDetail', idCek);

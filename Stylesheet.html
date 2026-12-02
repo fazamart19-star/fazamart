@@ -644,6 +644,19 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
 .item-row .field label { font-size: 10.5px; }
 .item-row input, .item-row select { padding: 7px 10px; font-size: 13px; }
 
+/* Pilih barang: ketik untuk mencari (satu dropdown dipakai ulang per baris) */
+.bp-wrap { position: relative; }
+.bp-wrap .bp-input { width: 100%; }
+.bp-list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 40; max-height: 280px; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg); padding: 4px; }
+.bp-list[hidden] { display: none; }
+.bp-opt { display: flex; flex-direction: column; gap: 1px; padding: 7px 10px; border-radius: var(--radius-sm); cursor: pointer; }
+.bp-opt.active, .bp-opt:hover { background: var(--surface-2); }
+.bp-opt.active { box-shadow: inset 3px 0 0 var(--brand); }
+.bp-opt.disabled { opacity: .45; cursor: not-allowed; }
+.bp-nama { font-size: 13px; font-weight: 600; color: var(--text); }
+.bp-meta { font-size: 11px; color: var(--text-muted); }
+.bp-empty { padding: 10px; font-size: 12.5px; color: var(--text-muted); text-align: center; }
+
 .btn-icon {
   width: 32px;
   height: 32px;
@@ -746,6 +759,21 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
 .busy-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--brand); animation: busy-pulse .8s ease-in-out infinite alternate; }
 @keyframes busy-pulse { from { opacity: .35; } to { opacity: 1; } }
 body.is-busy, body.is-busy * { cursor: progress !important; }
+/* Antrean simpan di latar (topbar) */
+.queue-chip { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow-sm); font-size: 12.5px; font-weight: 600; color: var(--text); cursor: pointer; white-space: nowrap; }
+.queue-chip[hidden] { display: none; }
+.queue-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--brand); animation: busy-pulse .8s ease-in-out infinite alternate; }
+.queue-chip.is-waiting { border-color: var(--warning); color: var(--warning); }
+.queue-chip.is-waiting .queue-dot { background: var(--warning); }
+.queue-chip.is-failed { border-color: var(--danger); background: var(--danger-bg); color: var(--danger); }
+.queue-chip.is-failed .queue-dot { background: var(--danger); animation: none; }
+@media (max-width: 768px) { .queue-chip { padding: 0 10px; font-size: 11.5px; } }
+@media (prefers-reduced-motion: reduce) { .queue-dot { animation: none; } }
+/* Baris transaksi yang masih di antrean (belum dikonfirmasi server) */
+tr.row-pending td { opacity: .7; }
+.pending-note { font-size: 11px; color: var(--text-muted); font-style: italic; }
+.receipt-pending { margin-top: 10px; text-align: center; font-size: 12px; color: var(--text-muted); }
+@media print { .receipt-pending { display: none !important; } }
 /* Halaman yang datanya belum ada: konten diredupkan (UI tetap bisa dipakai) + skeleton */
 #pageContent { transition: opacity .2s; }
 #pageContent.is-loading { opacity: .6; }

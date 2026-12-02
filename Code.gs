@@ -112,6 +112,7 @@ function _bersihkanToken(username) {
         (target ? String(obj.username || '').toLowerCase() === target : now > Number(obj.expiresAt || 0));
       if (hapus) props.deleteProperty(key);
     });
+    _authMemo = {};
   } catch (err) {
     console.error('Bersihkan token error:', err);
   }
@@ -180,6 +181,56 @@ function _appendRows(sheet, rows, startRow) {
   const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
   const data = rows.map(r => r.length === width ? r : r.concat(new Array(width - r.length).fill('')));
   sheet.getRange(startRow || (sheet.getLastRow() + 1), 1, data.length, width).setValues(data);
+}
+
+// ====== IDEMPOTENSI (antrean simpan di frontend) ======
+// Frontend menyimpan transaksi di latar dan mengulang otomatis bila jaringan putus / timeout.
+// Agar ulangan tidak mencatat dobel, frontend mengirim ID transaksi sendiri (data.clientId) dan
+// server mengingat hasilnya (CacheService, 6 jam). Ulangan (data.ulang = true) yang hasilnya
+// sudah tidak ada di cache dicek juga ke kolom ID sheet-nya.
+const _HASIL_TTL_DETIK = 6 * 3600;
+
+/** ID dari klien bila formatnya sah (PREFIX-yyyyMMdd-HHmmss-acak), selain itu ''. */
+function _idDariKlien(data, prefix) {
+  const id = data && typeof data.clientId === 'string' ? data.clientId.trim() : '';
+  return new RegExp('^' + prefix + '-\\d{8}-\\d{6}-[0-9a-z]{3,8}$').test(id) ? id : '';
+}
+
+function _kunciHasil(username, id) {
+  return 'done_' + String(username).toLowerCase() + '_' + id;
+}
+
+/**
+ * Hasil simpan sebelumnya untuk ID ini (dipanggil DI DALAM lock, sebelum menulis), atau null.
+ * sheet = sheet header transaksi (kolom A = ID), dicek hanya bila data.ulang.
+ */
+function _hasilSebelumnya(username, id, data, sheet, idField) {
+  if (!id) return null;
+  try {
+    const s = CacheService.getScriptCache().get(_kunciHasil(username, id));
+    if (s) return JSON.parse(s);
+  } catch (e) {
+    console.error('Cache hasil error:', e);
+  }
+  if (data && data.ulang && sheet &&
+      sheet.getRange('A:A').createTextFinder(id).matchEntireCell(true).findNext()) {
+    const r = { success: true, duplikat: true, message: 'Transaksi sudah tersimpan sebelumnya' };
+    r[idField] = id;
+    return r;
+  }
+  return null;
+}
+
+/** Ingat hasil simpan; bila terlalu besar untuk CacheService (100 KB), simpan versi ringkas. */
+function _ingatHasil(username, id, hasil, ringkas) {
+  if (!id) return;
+  try {
+    let s = JSON.stringify(hasil);
+    if (s.length > 90000) s = JSON.stringify(ringkas);
+    if (s.length <= 90000) CacheService.getScriptCache().put(_kunciHasil(username, id), s, _HASIL_TTL_DETIK);
+  } catch (e) {
+    console.error('Simpan hasil error:', e);
+  }
 }
 
 /**
@@ -345,12 +396,13 @@ function login(username, password) {
   }
 }
 
-// Di dalam _readOnly (mis. getBatch yang memanggil banyak fungsi), token cukup dicek sekali.
+// Token dicek sekali per eksekusi: doPost (gateway) lalu checkAuth di fungsinya, atau getBatch yang
+// memanggil banyak fungsi, cukup 1× baca PropertiesService. Variabel modul direset tiap request.
+let _authMemo = {};
 function verifyToken(token) {
-  if (!_readMemo) return _verifyTokenRaw(token);
-  const k = '__auth_' + token;
-  if (!(k in _readMemo)) _readMemo[k] = _verifyTokenRaw(token);
-  return _readMemo[k];
+  if (!token) return null;
+  if (!Object.prototype.hasOwnProperty.call(_authMemo, token)) _authMemo[token] = _verifyTokenRaw(token);
+  return _authMemo[token];
 }
 
 function _verifyTokenRaw(token) {
@@ -373,6 +425,7 @@ function _verifyTokenRaw(token) {
 function logout(token) {
   const userProps = PropertiesService.getScriptProperties();
   userProps.deleteProperty('token_' + token);
+  _authMemo = {};
   return { success: true };
 }
 
@@ -814,6 +867,11 @@ function addPembelian(token, data) {
   try {
     lock.waitLock(10000);
 
+    const headerSheet = getSheet(SHEETS.PEMBELIAN);
+    const cid = _idDariKlien(data, 'PB');
+    const lama = _hasilSebelumnya(auth.user.username, cid, data, headerSheet, 'idPembelian');
+    if (lama) return lama;
+
     // Hitung total - gunakan subTotal dari frontend kalau ada untuk presisi
     const subtotal = items.reduce((s, it) => s + _subTotalItem(it, 'hargaBeli'), 0);
     const biaya = Number(biayaLain) || 0;
@@ -821,16 +879,32 @@ function addPembelian(token, data) {
     const bayar = Number(totalBayar) || 0;
     const sisa = total - bayar;
 
-    const idPembelian = 'PB-' + Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyyMMdd-HHmmss') + '-' + _rnd3();
+    const idPembelian = cid || ('PB-' + Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyyMMdd-HHmmss') + '-' + _rnd3());
     const tgl = tanggal ? new Date(tanggal) : new Date();
+    const dibuatPada = new Date();
 
-    // Header pembelian (dengan kolom status soft-delete)
-    getSheet(SHEETS.PEMBELIAN).appendRow([
-      idPembelian, tgl, supplier || '', subtotal, biaya, total,
-      bayar, sisa, sisa > 0 ? 'Belum Lunas' : 'Lunas',
-      metodeBayar || 'Tunai', catatan || '', auth.user.username, new Date(),
-      'Aktif', '', '', '', ''
-    ]);
+    // Semua baris tujuan dihitung SEBELUM ada tulisan → tulisan ter-buffer dan dikirim sekali
+    const detailSheet = getSheet(SHEETS.PEMBELIAN_DETAIL);
+    const lotSheet = getSheet(SHEETS.INVENTORY_LOT);
+    const hpSheet = getSheet(SHEETS.HUTANG_PIUTANG);
+    const headerStart = headerSheet.getLastRow() + 1;
+    const detailStart = detailSheet.getLastRow() + 1;
+    const lotStart = lotSheet.getLastRow() + 1;
+    const hpStart = sisa > 0 ? hpSheet.getLastRow() + 1 : 0;
+
+    // Header pembelian (dengan kolom status soft-delete) — urutan kolom = Setup.gs → Pembelian
+    const header = {
+      IDPembelian: idPembelian, Tanggal: tgl, Supplier: supplier || '', Subtotal: subtotal,
+      BiayaLain: biaya, Total: total, TotalBayar: bayar, SisaTagihan: sisa,
+      StatusBayar: sisa > 0 ? 'Belum Lunas' : 'Lunas', MetodeBayar: metodeBayar || 'Tunai',
+      Catatan: catatan || '', DibuatOleh: auth.user.username, DibuatPada: dibuatPada,
+      StatusRecord: 'Aktif', DiubahOleh: '', DiubahPada: '', DihapusOleh: '', DihapusPada: ''
+    };
+    _appendRows(headerSheet, [[
+      header.IDPembelian, header.Tanggal, header.Supplier, header.Subtotal, header.BiayaLain,
+      header.Total, header.TotalBayar, header.SisaTagihan, header.StatusBayar, header.MetodeBayar,
+      header.Catatan, header.DibuatOleh, header.DibuatPada, 'Aktif', '', '', '', ''
+    ]], headerStart);
 
     // Detail + Inventory Lot — ditulis sekaligus (1 round-trip per sheet, bukan per item)
     const lotStamp = Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyyMMddHHmmss');
@@ -848,19 +922,22 @@ function addPembelian(token, data) {
         Number(it.qty), Number(it.qty), Number(it.hargaBeli), idPembelian, 'Aktif'
       ]);
     });
-    _appendRows(getSheet(SHEETS.PEMBELIAN_DETAIL), detailRows);
-    _appendRows(getSheet(SHEETS.INVENTORY_LOT), lotRows);
+    _appendRows(detailSheet, detailRows, detailStart);
+    _appendRows(lotSheet, lotRows, lotStart);
 
     // Hutang ke supplier jika belum lunas
     if (sisa > 0) {
-      getSheet(SHEETS.HUTANG_PIUTANG).appendRow([
+      _appendRows(hpSheet, [[
         'HT-' + idPembelian, 'Hutang', tgl, supplier || '-', idPembelian,
         total, bayar, sisa, 'Belum Lunas', '', auth.user.username, new Date()
-      ]);
+      ]], hpStart);
     }
 
     logActivity(auth.user.username, 'ADD_PEMBELIAN', idPembelian + ' Total: ' + total);
-    return { success: true, message: 'Pembelian berhasil dicatat', idPembelian: idPembelian };
+    // Baris baru dikirim balik → frontend memperbarui daftar tanpa getPembelian
+    const hasil = { success: true, message: 'Pembelian berhasil dicatat', idPembelian: idPembelian, row: _barisPembelian(header) };
+    _ingatHasil(auth.user.username, cid, hasil, hasil);
+    return hasil;
   } catch (err) {
     return { success: false, message: 'Error: ' + err.message };
   } finally {
@@ -884,15 +961,20 @@ function getPembelian(token, filterDari, filterSampai, showDeleted) {
   }
   // Sort terbaru dulu
   data.sort((a, b) => new Date(b.Tanggal) - new Date(a.Tanggal));
-  data = data.map(d => ({
+  data = data.map(_barisPembelian);
+  return { success: true, data: data };
+}
+
+/** Satu baris daftar Pembelian (bentuk elemen getPembelian().data). Dipakai juga oleh addPembelian. */
+function _barisPembelian(d) {
+  return {
     ...d,
     Tanggal: formatDate(d.Tanggal),
     DibuatPada: formatDateTime(d.DibuatPada),
     DiubahPada: d.DiubahPada ? formatDateTime(d.DiubahPada) : '',
     DihapusPada: d.DihapusPada ? formatDateTime(d.DihapusPada) : '',
     StatusRecord: String(d.StatusRecord || 'Aktif')
-  }));
-  return { success: true, data: data };
+  };
 }
 
 function getPembelianDetail(token, idPembelian) {
@@ -1040,10 +1122,18 @@ function addPenjualan(token, data) {
   try {
     lock.waitLock(10000);
 
-    // Baris tujuan detail dihitung SEBELUM ada tulisan: getLastRow setelah appendRow akan memaksa
+    const headerSheet = getSheet(SHEETS.PENJUALAN);
+    const cid = _idDariKlien(data, 'PJ');
+    const lama = _hasilSebelumnya(auth.user.username, cid, data, headerSheet, 'idPenjualan');
+    if (lama) return lama;
+
+    // Baris tujuan dihitung SEBELUM ada tulisan: getLastRow setelah appendRow akan memaksa
     // flush di tengah proses. Dengan ini semua tulisan ter-buffer dan dikirim sekali di akhir.
     const detailSheet = getSheet(SHEETS.PENJUALAN_DETAIL);
+    const hpSheet = getSheet(SHEETS.HUTANG_PIUTANG);
     const detailStartRow = detailSheet.getLastRow() + 1;
+    const headerStartRow = headerSheet.getLastRow() + 1;
+    const hpStartRow = hpSheet.getLastRow() + 1;
 
     // Validasi stok (agregat per barang) + hitung HPP via FIFO, semuanya di memori
     const fifo = _alokasiFifo(items);
@@ -1062,7 +1152,7 @@ function addPenjualan(token, data) {
     const sisaTagihan = total - bayar;
     const labaKotor = total - totalHPP;  // setelah diskon & biaya
 
-    const idPenjualan = 'PJ-' + Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyyMMdd-HHmmss') + '-' + _rnd3();
+    const idPenjualan = cid || ('PJ-' + Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyyMMdd-HHmmss') + '-' + _rnd3());
     const tgl = tanggal ? new Date(tanggal) : new Date();
     const dibuatPada = new Date();
 
@@ -1076,12 +1166,12 @@ function addPenjualan(token, data) {
       DibuatOleh: auth.user.username, DibuatPada: dibuatPada,
       StatusRecord: 'Aktif', DiubahOleh: '', DiubahPada: '', DihapusOleh: '', DihapusPada: ''
     };
-    getSheet(SHEETS.PENJUALAN).appendRow([
+    _appendRows(headerSheet, [[
       header.IDPenjualan, header.Tanggal, header.Pelanggan, header.Subtotal, header.Diskon,
       header.BiayaLain, header.Total, header.TotalHPP, header.LabaKotor, header.TotalBayar,
       header.SisaTagihan, header.StatusBayar, header.MetodeBayar, header.Catatan,
       header.DibuatOleh, header.DibuatPada, 'Aktif', '', '', '', ''
-    ]);
+    ]], headerStartRow);
 
     // Detail — ditulis sekaligus (1 round-trip) — urutan kolom = Setup.gs → PenjualanDetail
     const detail = itemsWithHPP.map((it, idx) => ({
@@ -1099,10 +1189,10 @@ function addPenjualan(token, data) {
 
     // Piutang jika belum lunas
     if (sisaTagihan > 0) {
-      getSheet(SHEETS.HUTANG_PIUTANG).appendRow([
+      _appendRows(hpSheet, [[
         'PT-' + idPenjualan, 'Piutang', tgl, pelanggan || 'Umum', idPenjualan,
         total, bayar, sisaTagihan, 'Belum Lunas', '', auth.user.username, new Date()
-      ]);
+      ]], hpStartRow);
     }
 
     logActivity(auth.user.username, 'ADD_PENJUALAN',
@@ -1110,7 +1200,7 @@ function addPenjualan(token, data) {
     // Semua yang dibutuhkan UI sesudah simpan ikut dikirim di sini (dibangun dari nilai yang baru
     // ditulis, tanpa baca ulang): resi tampil tanpa getPenjualanDetail, baris baru langsung masuk
     // daftar tanpa menunggu getPenjualan, stok form diperbarui tanpa getBarang.
-    return {
+    const hasil = {
       success: true,
       message: 'Penjualan berhasil dicatat',
       idPenjualan: idPenjualan,
@@ -1120,6 +1210,11 @@ function addPenjualan(token, data) {
       row: _barisPenjualan(header),
       stokBaru: fifo.stokBaru
     };
+    _ingatHasil(auth.user.username, cid, hasil, {
+      success: true, message: hasil.message, idPenjualan: idPenjualan, total: total, laba: labaKotor,
+      row: hasil.row, stokBaru: hasil.stokBaru
+    });
+    return hasil;
   } catch (err) {
     return { success: false, message: 'Error: ' + err.message };
   } finally {
@@ -2786,7 +2881,12 @@ function saveCekHarian(token, data) {
   try {
     lock.waitLock(10000);
 
-    const idCek = 'CK-' + Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyyMMdd-HHmmss') + '-' + _rnd3();
+    const headerSheet = getSheet(SHEETS.CEK_HARIAN);
+    const cid = _idDariKlien(data, 'CK');
+    const lama = _hasilSebelumnya(auth.user.username, cid, data, headerSheet, 'idCek');
+    if (lama) return lama;
+
+    const idCek = cid || ('CK-' + Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyyMMdd-HHmmss') + '-' + _rnd3());
     const tgl = data.tanggal ? new Date(data.tanggal) : new Date();
 
     const selisihKas = Number(data.saldoKasAktual || 0) - Number(data.saldoKasLaporan || 0);
@@ -2794,15 +2894,28 @@ function saveCekHarian(token, data) {
     const selisihHutang = Number(data.totalHutangAktual || 0) - Number(data.totalHutangLaporan || 0);
     const selisihPiutang = Number(data.totalPiutangAktual || 0) - Number(data.totalPiutangLaporan || 0);
 
-    // Header
-    getSheet(SHEETS.CEK_HARIAN).appendRow([
-      idCek, tgl,
-      Number(data.saldoKasLaporan || 0), Number(data.saldoKasAktual || 0), selisihKas,
-      Number(data.totalNilaiStokLaporan || 0), Number(data.totalNilaiStokAktual || 0), selisihStok,
-      Number(data.totalHutangLaporan || 0), Number(data.totalHutangAktual || 0), selisihHutang,
-      Number(data.totalPiutangLaporan || 0), Number(data.totalPiutangAktual || 0), selisihPiutang,
-      data.catatan || '', auth.user.username, new Date()
-    ]);
+    // Baris tujuan dihitung sebelum menulis → semua tulisan dikirim sekali
+    const detailSheet = getSheet(SHEETS.CEK_HARIAN_DETAIL);
+    const headerStart = headerSheet.getLastRow() + 1;
+    const detailStart = detailSheet.getLastRow() + 1;
+
+    // Header — urutan kolom = Setup.gs → CekHarian
+    const header = {
+      IDCek: idCek, Tanggal: tgl,
+      SaldoKasLaporan: Number(data.saldoKasLaporan || 0), SaldoKasAktual: Number(data.saldoKasAktual || 0), SelisihKas: selisihKas,
+      NilaiStokLaporan: Number(data.totalNilaiStokLaporan || 0), NilaiStokAktual: Number(data.totalNilaiStokAktual || 0), SelisihStok: selisihStok,
+      TotalHutangLaporan: Number(data.totalHutangLaporan || 0), TotalHutangAktual: Number(data.totalHutangAktual || 0), SelisihHutang: selisihHutang,
+      TotalPiutangLaporan: Number(data.totalPiutangLaporan || 0), TotalPiutangAktual: Number(data.totalPiutangAktual || 0), SelisihPiutang: selisihPiutang,
+      Catatan: data.catatan || '', DibuatOleh: auth.user.username, DibuatPada: new Date()
+    };
+    _appendRows(headerSheet, [[
+      header.IDCek, header.Tanggal,
+      header.SaldoKasLaporan, header.SaldoKasAktual, header.SelisihKas,
+      header.NilaiStokLaporan, header.NilaiStokAktual, header.SelisihStok,
+      header.TotalHutangLaporan, header.TotalHutangAktual, header.SelisihHutang,
+      header.TotalPiutangLaporan, header.TotalPiutangAktual, header.SelisihPiutang,
+      header.Catatan, header.DibuatOleh, header.DibuatPada
+    ]], headerStart);
 
     // Detail
     // Semua baris detail dikumpulkan lalu ditulis sekaligus (1 round-trip, dulu 1 per baris)
@@ -2841,11 +2954,17 @@ function saveCekHarian(token, data) {
         ]);
       });
     }
-    _appendRows(getSheet(SHEETS.CEK_HARIAN_DETAIL), detailRows);
+    _appendRows(detailSheet, detailRows, detailStart);
 
     logActivity(auth.user.username, 'CEK_HARIAN', idCek +
       ' selisih kas: ' + selisihKas + ', stok: ' + selisihStok);
-    return { success: true, message: 'Cek harian berhasil disimpan', idCek: idCek };
+    // Baris riwayat (bentuk elemen getCekHarianHistory().data) → frontend tanpa baca ulang
+    const hasil = {
+      success: true, message: 'Cek harian berhasil disimpan', idCek: idCek,
+      row: Object.assign({}, header, { Tanggal: formatDate(header.Tanggal), DibuatPada: formatDateTime(header.DibuatPada) })
+    };
+    _ingatHasil(auth.user.username, cid, hasil, hasil);
+    return hasil;
   } finally {
     lock.releaseLock();
   }
