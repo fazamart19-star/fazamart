@@ -1,0 +1,109 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What This Project Is
+
+**Faza Mart** is a small-business bookkeeping web app built entirely on **Google Apps Script (GAS)**. It runs as a GAS Web App deployed against a Google Spreadsheet, which serves as the database. There is no local runtime, no npm, no build step — all code is deployed directly to Google's infrastructure.
+
+## File Overview
+
+| File | Role |
+|---|---|
+| [Code.gs](Code.gs) | Backend: all server-side logic — auth, CRUD for every entity, FIFO inventory, dashboard aggregation |
+| [Setup.gs](Setup.gs) | One-time setup: creates sheet tabs, headers, default admin, and default settings; also handles schema migrations |
+| [Index.html](Index.html) | HTML shell: login page + app shell layout (sidebar nav, page containers). Includes Stylesheet and JavaScript via `<?!= include('...') ?>` |
+| [JavaScript.html](JavaScript.html) | All frontend JS: state, API calls via `google.script.run`, SPA routing, all page rendering functions |
+| [Stylesheet.html](Stylesheet.html) | All CSS (custom variables, dark theme, components) |
+
+## Deployment Workflow
+
+This is a Google Apps Script project — there is no local dev server or CLI build.
+
+1. Open the target Google Sheet → **Extensions → Apps Script**
+2. Create files matching the names above and paste the code
+3. Run `initialSetup()` **once** from the Apps Script editor to create all sheet tabs
+4. **Deploy → New Deployment → Web App**: Execute as *Me*, Who has access *Anyone*
+5. The deployed URL is the app entrypoint
+
+To re-deploy after changes: **Deploy → Manage Deployments → Edit (pencil icon) → new version → Deploy**.
+
+Running `initialSetup()` again is safe — it adds missing columns (migration) and backfills `StatusRecord` but does not overwrite existing data.
+
+## Architecture
+
+### Backend (Code.gs)
+
+All functions exposed to the frontend are plain GAS global functions. The frontend calls them via `google.script.run`.
+
+**Auth model**: `login()` stores a token in `PropertiesService.getScriptProperties()` with a 24-hour expiry. Every authenticated function calls `checkAuth(token, requiredRole?)` first and returns `{ success: false, message }` on failure.
+
+**Database pattern**: Each entity maps to a named sheet tab (constants in `SHEETS`). `getAllData(sheetName)` reads the full sheet and returns an array of row-objects keyed by header names. Writes use `sheet.appendRow()` or `sheet.getRange().setValue()`.
+
+**Inventory**: FIFO via `InventoryLot` sheet. Each purchase creates one lot per line item (`IDLot`, `QtyAwal`, `SisaQty`, `HargaBeli`). Sales dequeue from oldest lots first; `LotsUsed` in `PenjualanDetail` records which lots were consumed. Deleted purchases set lot `Status = 'Dihapus'`; `getActiveLots()` filters these out.
+
+**Soft deletes**: `Pembelian` and `Penjualan` rows have `StatusRecord` (`'Aktif'` / `'Dihapus'`). `deletePembelian`/`deletePenjualan` reverse all side effects (lots, hutang/piutang, angsuran) before marking deleted. `restoreTransaksi()` reverses a soft delete.
+
+**Concurrency**: `addPembelian` and `addPenjualan` use `LockService.getScriptLock()` to prevent race conditions on multi-lot FIFO allocation.
+
+**Financial reports — single source of truth**: `_lkLoad` / `_lkLabaRugi` / `_lkArusKas` / `_lkPosisi` in Code.gs hold the only cash/profit formulas. Cek Harian (`getKondisiSaatIni`) and Dashboard (`getDashboard`) call them — don't reintroduce separate kas formulas. Purchase `BiayaLain` is an expense (not in lot `HargaBeli`).
+
+**Aset Tetap**: `AsetTetap` sheet (status `Dimiliki`/`Terjual`/`Dihapus`). Buying an asset is a cash outflow (investing), not an expense; selling it is a cash inflow, and `HargaJual − HargaBeli` is reported as `labaRugiAset`, separate from `labaUsaha`. No depreciation. `pengeluaranKeAset()` converts a Pengeluaran Lain row into an asset.
+
+**Uang Modal Berputar** (posisinya disebut *Posisi Uang Berputar Aktual*): `modal net − Σ aset dibeli + Σ hasil jual aset`. `(kas + persediaan + piutang − hutang) − uangBerputar = laba usaha akumulasi`.
+
+**Bagi Hasil (pembagian laba realisasi)**: partner & persen disimpan di Settings key `bagiHasil` (JSON, diatur admin di Pengaturan, total harus 100%). `bagiLabaRealisasi()` menulis satu baris PengeluaranLain per penerima dengan Kategori `Bagi Hasil`. Kategori itu diperlakukan sebagai distribusi laba, bukan beban: `_lkLoad` memisahkannya ke `d.bagiHasil`, mengurangi kas & ekuitas (pendanaan) tapi tidak laba rugi. Laba Realisasi = `posisiBerputar − piutang − uangBerputar`; Laba Usaha Akumulasi = `posisi − uangBerputar` (sisa setelah bagi hasil; sebelum dibagi = `+ bagiHasil` = Laba Bersih Laporan Keuangan). `_lkPosisi` juga mengembalikan rincian piutang: `labaPiutang` (margin belum tertagih, per nota `min(sisa, Total − HPP)` — cicilan mengembalikan modal dulu) dan `modalPiutang` (= piutang − labaPiutang). Hanya rincian; Laba Realisasi tetap memotong seluruh piutang (konservatif).
+
+**Edit/restore guards**: editing **or deleting** a Pembelian/Penjualan whose hutang/piutang already has Angsuran is refused (`_refPunyaAngsuran`); edit/delete of a record that is not `Aktif` is refused (`_tolakBilaTidakAktif`) so stock is never reversed twice; deleted Penjualan cannot be restored (stock & piutang were already reversed). `updatePembelian` marks superseded lots `Diganti` (not `Dihapus`) so restoring a deleted purchase only reactivates its latest lots. Angsuran on a `Dihapus`/`Lunas` hutang/piutang is refused.
+
+**FIFO**: `_alokasiFifo(items)` is the only FIFO allocator (used by `addPenjualan` and `updatePenjualan`); it validates stock aggregated per KodeBarang and writes nothing until `tulis()`. Item input is validated server-side with `_validasiItems`. Date-range filters use `_inRangeStr` (yyyy-MM-dd WITA string compare), matching the `_lk*` reports.
+
+**Performance patterns** (keep when adding features):
+- Read-only endpoints that read several sheets wrap their body in `_readOnly(() => …)` so `getAllData` memoizes each sheet once per request (`getDashboard`, `getKondisiSaatIni`, `getLaporanKeuangan`, `getRekapTransaksi`, `getLaporanAging`, `getBootstrap`). Never use `_readOnly` around code that writes.
+- Multi-row inserts use `_appendRows(sheet, rows)` (one `setValues`, must run inside the script lock); multi-column row updates use `_tulisKolomBaris`. Avoid `appendRow`/`setValue` in loops.
+- `formatDate`/`formatDateTime` are pure JS (WITA = fixed UTC+8); don't call `Utilities.formatDate` per row.
+- `getBootstrap` returns settings + foto + dashboard in one call at startup.
+- Mutations return what the UI needs afterwards instead of the frontend re-fetching: `addPenjualan` returns `resi` (same shape as `getPenjualanDetail`, built by shared `_resiPenjualan`), `row` (same shape as a `getPenjualan` row, via shared `_barisPenjualan`) and `stokBaru` (`{KodeBarang: stok}` from `_alokasiFifo`). The frontend renders the receipt locally (`renderResi` + `state.settings`), inserts the row (`sisipkanBarisPenjualan`) and patches stock (`applyStokBaru`); `cachePatch` edits a cache entry without changing its age so stale renders already include the change. `addPenjualan` skips the Barang read (`_validasiItems(..., {cekKode:false})`; FIFO rejects unknown codes) and computes the detail `startRow` before any write so writes flush once.
+- After any mutation the full prefetch is delayed (`PREFETCH_AFTER_MUTATION_MS`) and skips keys an `apiCached` call is already fetching (`_inflight`).
+- `getBatch(token, [{fn, args}])` runs many whitelisted read functions (`BATCH_FNS`) in one execution inside `_readOnly`; used by the frontend prefetch. Add new page read functions to `BATCH_FNS` only if they never write.
+
+**Roles**: `'Admin'` and `'User'`. Admin-only operations (add/edit/delete barang, user management, settings) call `checkAuth(token, 'Admin')`.
+
+### Frontend (JavaScript.html)
+
+Single-page application. Page state is a global `state` object; navigation calls `showPage(pageName)` which shows/hides `<div id="page-*">` elements.
+
+**API bridge**: `callApi(fnName, ...args)` wraps `google.script.run` in a Promise. `api(fnName, ...args)` prepends `state.token` automatically. Loading modes: reads (`get*`) lock the UI and show the full overlay only after 350 ms; mutations (any name not starting with `get`) lock the UI with a small "Memproses…" pill; `apiSilent` refreshes in the background with only a thin progress bar.
+
+**Client cache (stale-while-revalidate)**: page loaders use `apiCached(fnName, ...args, onData)` — cached response (memory + localStorage `fm_cache_v1_<user>`) renders instantly, then fresh data re-renders if different. Any non-`get` call marks every entry stale (`cacheInvalidate`: still rendered instantly, then refreshed) and reschedules the prefetch; logout clears all. Loads without cache never lock the UI: `#pageContent` dims (`is-loading`) and empty `*Body` containers show a CSS skeleton.
+
+**Prefetch**: after `getBootstrap`, `prefetchAll()` warms every main menu with one `getBatch` call; while it runs, `apiCached` awaits the in-flight batch via `_prefetch` instead of calling again. `prefetchRequests()` args MUST match the page loaders' args exactly (cache key = fn + args) — update both together when changing a loader's default filters. Cek Harian uses `apiCached` but never overwrites a form the user has typed in (`cekDirty` → banner). Don't use `apiCached` for edit/detail modals; Settings renders from `state.settings`. Server function names must keep the `get` prefix for reads and avoid it for writes.
+
+**Timezone**: All dates are formatted/parsed in `'Asia/Makassar'` (WITA, UTC+8). The `formatDate()` and `formatDateTime()` helpers in Code.gs use this timezone.
+
+**Currency**: Indonesian Rupiah. `fmtRp(n)` on the frontend, displayed with `id-ID` locale.
+
+## Sheet Schema Reference
+
+Defined in `Setup.gs → initialSetup()`. Key sheets:
+
+- **Users**: Username, PasswordHash (SHA-256 + salt), NamaLengkap, Email, Role, Status
+- **Barang**: KodeBarang (PK), NamaBarang, Kategori, Satuan, HargaJual, StokMinimum, Status
+- **Pembelian / Penjualan**: transaction headers with soft-delete columns (StatusRecord, DiubahOleh, DiubahPada, DihapusOleh, DihapusPada)
+- **InventoryLot**: IDLot, KodeBarang, QtyAwal, SisaQty, HargaBeli, IDPembelian, Status
+- **HutangPiutang / Angsuran**: tracks payables/receivables and installment payments
+- **CekHarian / CekHarianDetail**: daily physical stock/cash reconciliation
+- **AsetTetap**: IDAset, Nama, Kategori, TanggalBeli, HargaBeli, Status, TanggalJual, HargaJual, LabaRugiJual, Pembeli
+
+## Default Credentials
+
+The repo is public, so no password is written in code or docs. On a fresh sheet, `initialSetup()` creates user `admin` with the password from Script Property `ADMIN_PASSWORD_AWAL` (Project Settings → Script properties); if that property is empty it generates a random password and prints it in the execution log. Change it right after the first login.
+
+Passwords are hashed as SHA-256 of `password + salt` (`hashPassword` in Code.gs). Do not change the salt — every existing password would stop working.
+
+## Key Constraints
+
+- **No local testing** — all GAS functions require the Google runtime. Test by deploying and using the live app.
+- **`resetAllData()`** must be called from within the Sheet (Extensions → Apps Script), not the editor, because it requires `SpreadsheetApp.getUi()` for a confirmation popup.
+- `initialSetup()` must NOT use `SpreadsheetApp.getUi()` — it is designed to run from the editor without a Sheet context.
+- Sheet reads scan the full range (`getDataRange()`); avoid creating very large sheets as this will slow all reads.

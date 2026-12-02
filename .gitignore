@@ -1,0 +1,12 @@
+# Hasil build GitHub Pages (dibuat ulang oleh workflow)
+_site/
+node_modules/
+
+# Aset sumber besar (ikon hasil olahan ada di assets/icons/)
+Foto/
+
+# Kredensial clasp lokal — JANGAN di-commit
+.clasprc.json
+
+# Pengaturan lokal Claude Code
+.claude/settings.local.json
