@@ -1880,7 +1880,17 @@ function _lkDaysBetween(a, b) {
   return Math.round((Date.UTC(+pb[0], +pb[1] - 1, +pb[2]) - Date.UTC(+pa[0], +pa[1] - 1, +pa[2])) / 86400000);
 }
 
+// Di dalam _readOnly (mis. getBatch: Dashboard ×2 + Cek Harian + Laporan Keuangan) hasilnya identik,
+// jadi dibangun sekali per request. Hasil hanya dibaca (_lk* tidak mengubahnya). Di luar _readOnly
+// (jalur tulis) tidak ada memo.
 function _lkLoad() {
+  if (_readMemo && _readMemo.__lkLoad) return _readMemo.__lkLoad;
+  const hasil = _lkLoadBaru();
+  if (_readMemo) _readMemo.__lkLoad = hasil;
+  return hasil;
+}
+
+function _lkLoadBaru() {
   const jual = getActivePenjualan();
   const beli = getActivePembelian();
   const aktif = {};

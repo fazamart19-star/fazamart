@@ -355,12 +355,19 @@ function setPageLoading(on) {
 let _prefetchTimer = null;
 let _prefetchRunning = null;
 
-function schedulePrefetch(delay) {
+// Prefetch penuh (semua menu) hanya setelah login/buka aplikasi. Setelah mengubah data cukup menu yang
+// paling sering dilihat sesudahnya (PREFETCH_HOT); menu lain basi (t = 0) dan disegarkan saat dibuka
+// lewat stale-while-revalidate. Permintaan penuh yang tertunda tidak boleh ditimpa permintaan 'hot'.
+let _prefetchWantAll = false;
+const PREFETCH_HOT = ['getDashboard:["today"]', 'getKondisiSaatIni', 'getPenjualan', 'getPembelian', 'getInventory', 'getBarang'];
+
+function schedulePrefetch(delay, semuaMenu) {
+  if (semuaMenu) _prefetchWantAll = true;
   clearTimeout(_prefetchTimer);
   _prefetchTimer = setTimeout(prefetchAll, delay == null ? 1000 : delay);
 }
 
-function prefetchRequests() {
+function prefetchRequests(semuaMenu) {
   const isAdmin = state.user && state.user.role === 'Admin';
   const dari = defaultDariStr(), awalBulan = _firstDayOfMonth(), hariIni = todayStr();
   const reqs = [
@@ -374,8 +381,10 @@ function prefetchRequests() {
     ['getDashboard', ['week']]
   ];
   if (isAdmin) reqs.push(['getUsers', []]);
+  const dipakai = semuaMenu ? reqs : reqs.filter(([fn, args]) =>
+    PREFETCH_HOT.some(h => h === fn || h === fn + ':' + JSON.stringify(args)));
   // Lewati yang masih segar atau sedang diambil (oleh prefetch lain atau oleh halaman yang dibuka)
-  return reqs.filter(([fn, args]) => {
+  return dipakai.filter(([fn, args]) => {
     const key = cacheKey(fn, args);
     const h = cacheGet(key);
     return !_prefetch[key] && !_inflight[key] && (!h || Date.now() - h.t >= CACHE_FRESH_MS);
@@ -387,7 +396,9 @@ function prefetchAll() {
   if (_prefetchRunning) { schedulePrefetch(1500); return _prefetchRunning; }
   // Antrean simpan masih berjalan: hasil prefetch akan basi → tunggu antrean kosong
   if (queueActive().length) { schedulePrefetch(PREFETCH_AFTER_MUTATION_MS); return Promise.resolve(); }
-  const reqs = prefetchRequests();
+  const semuaMenu = _prefetchWantAll;
+  _prefetchWantAll = false;
+  const reqs = prefetchRequests(semuaMenu);
   if (!reqs.length) return Promise.resolve();
   const epoch = _cacheEpoch;
   const keys = reqs.map(([fn, args]) => cacheKey(fn, args));
@@ -966,7 +977,7 @@ function initApp() {
     state.settings = r.settings || {};
     // Foto dari server (sesi lama / perubahan dari perangkat lain)
     if (state.user && (r.fotoUrl || '') !== (state.user.fotoUrl || '')) setMyFotoUrl(r.fotoUrl);
-    schedulePrefetch(0);  // lalu ambil data semua menu lain dalam 1 panggilan
+    schedulePrefetch(0, true);  // lalu ambil data semua menu lain dalam 1 panggilan
   }).catch(() => {});
 
   return Promise.allSettled([settingsReady, showPage('dashboard')]).then(() => {
