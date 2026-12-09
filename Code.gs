@@ -1861,125 +1861,6 @@ function pengeluaranKeAset(token, idPengeluaran, data) {
   }
 }
 
-// ====== REKAP TRANSAKSI ======
-// Endpoint baca-saja: memo per-request agar tiap sheet dibaca sekali (lihat _readOnly)
-function getRekapTransaksi(token, dari, sampai) {
-  return _readOnly(() => _getRekapTransaksi(token, dari, sampai));
-}
-
-function _getRekapTransaksi(token, dari, sampai) {
-  const auth = checkAuth(token);
-  if (!auth.ok) return { success: false, message: auth.error };
-
-  // Perbandingan string yyyy-MM-dd (WITA) — sama dengan Laporan Keuangan
-  function inRange(tanggal) { return _inRangeStr(tanggal, dari, sampai); }
-
-  const penjualan = getActivePenjualan().filter(p => inRange(p.Tanggal)).map(p => ({
-    Tanggal: formatDate(p.Tanggal), Tipe: 'Penjualan',
-    Keterangan: String(p.Pelanggan || 'Umum'),
-    Nilai: Number(p.Total || 0), LabaKotor: _labaKotorPenjualan(p),
-    Status: String(p.StatusBayar || ''), IDRef: String(p.IDPenjualan || '')
-  }));
-
-  const pembelian = getActivePembelian().filter(p => inRange(p.Tanggal)).map(p => ({
-    Tanggal: formatDate(p.Tanggal), Tipe: 'Pembelian',
-    Keterangan: String(p.Supplier || '-'),
-    Nilai: Number(p.Total || 0), LabaKotor: 0,
-    Status: String(p.StatusBayar || ''), IDRef: String(p.IDPembelian || '')
-  }));
-
-  const pemasukanLain = getAllData(SHEETS.PEMASUKAN_LAIN).filter(p => inRange(p.Tanggal)).map(p => ({
-    Tanggal: formatDate(p.Tanggal), Tipe: 'PemasukanLain',
-    Keterangan: String(p.Kategori || '') + (p.Sumber ? ' (' + p.Sumber + ')' : ''),
-    Nilai: Number(p.Jumlah || 0), LabaKotor: 0,
-    Status: 'Lunas', IDRef: String(p.IDPemasukan || '')
-  }));
-
-  const pengeluaranLain = getAllData(SHEETS.PENGELUARAN_LAIN).filter(p => inRange(p.Tanggal)).map(p => ({
-    Tanggal: formatDate(p.Tanggal), Tipe: 'PengeluaranLain', Kategori: String(p.Kategori || ''),
-    Keterangan: String(p.Kategori || '') + (p.Penerima ? ' (' + p.Penerima + ')' : ''),
-    Nilai: Number(p.Jumlah || 0), LabaKotor: 0,
-    Status: 'Lunas', IDRef: String(p.IDPengeluaran || '')
-  }));
-
-  const hutangMap = {};
-  getAllData(SHEETS.HUTANG_PIUTANG).forEach(function(h) {
-    hutangMap[String(h.IDHutangPiutang)] = { Jenis: String(h.Jenis || ''), Pihak: String(h.Pihak || '') };
-  });
-
-  const angsuran = getAllData(SHEETS.ANGSURAN)
-    .filter(function(a) { return inRange(a.Tanggal); })
-    .map(function(a) {
-      const hp = hutangMap[String(a.IDHutangPiutang)] || { Jenis: '', Pihak: '' };
-      const tipe = hp.Jenis === 'Piutang' ? 'TerimaPiutang' : 'BayarHutang';
-      const ket = hp.Pihak + (a.Catatan ? ' — ' + a.Catatan : '');
-      return {
-        Tanggal: formatDate(a.Tanggal), Tipe: tipe,
-        Keterangan: ket,
-        Nilai: Number(a.Jumlah || 0), LabaKotor: 0,
-        Status: 'Lunas', IDRef: String(a.IDAngsuran || '')
-      };
-    });
-
-  // Aset tetap: pembelian (uang keluar) & penjualan (uang masuk) — bukan beban / pendapatan usaha
-  const asetRows = [];
-  getAllData(SHEETS.ASET_TETAP).forEach(function(a) {
-    if (String(a.Status || '') === 'Dihapus') return;
-    if (a.TanggalBeli && inRange(a.TanggalBeli)) asetRows.push({
-      Tanggal: formatDate(a.TanggalBeli), Tipe: 'BeliAset', Keterangan: String(a.Nama || ''),
-      Nilai: Number(a.HargaBeli || 0), LabaKotor: 0, Status: 'Lunas', IDRef: String(a.IDAset || '')
-    });
-    if (String(a.Status) === 'Terjual' && a.TanggalJual && inRange(a.TanggalJual)) asetRows.push({
-      Tanggal: formatDate(a.TanggalJual), Tipe: 'JualAset',
-      Keterangan: String(a.Nama || '') + (a.Pembeli ? ' (' + a.Pembeli + ')' : ''),
-      Nilai: Number(a.HargaJual || 0), LabaKotor: 0, LabaRugiAset: Number(a.LabaRugiJual || 0),
-      Status: 'Lunas', IDRef: String(a.IDAset || '')
-    });
-  });
-
-  const semua = penjualan.concat(pembelian).concat(pemasukanLain).concat(pengeluaranLain).concat(angsuran).concat(asetRows);
-  semua.sort(function(a, b) { return new Date(b.Tanggal) - new Date(a.Tanggal); });
-
-  const totalPenjualan       = penjualan.reduce(function(s, r) { return s + r.Nilai; }, 0);
-  const totalPembelian       = pembelian.reduce(function(s, r) { return s + r.Nilai; }, 0);
-  const totalPemasukanLain   = pemasukanLain.reduce(function(s, r) { return s + r.Nilai; }, 0);
-  const totalPengeluaranLain = pengeluaranLain.reduce(function(s, r) { return s + r.Nilai; }, 0);
-  const totalLabaKotor       = penjualan.reduce(function(s, r) { return s + r.LabaKotor; }, 0);
-  const totalTerimaPiutang   = angsuran.filter(function(a) { return a.Tipe === 'TerimaPiutang'; }).reduce(function(s, r) { return s + r.Nilai; }, 0);
-  const totalBayarHutang     = angsuran.filter(function(a) { return a.Tipe === 'BayarHutang'; }).reduce(function(s, r) { return s + r.Nilai; }, 0);
-  // Biaya lain pembelian (ongkir dll) diakui sebagai beban — sama dengan Laporan Keuangan
-  const totalBiayaPembelian  = getActivePembelian().filter(function(p) { return inRange(p.Tanggal); })
-    .reduce(function(s, p) { return s + Number(p.BiayaLain || 0); }, 0);
-  // Bagi Hasil = distribusi laba ke partner, bukan beban → tidak mengurangi laba
-  const totalBagiHasil       = pengeluaranLain.filter(function(r) { return _isBagiHasil(r.Kategori); })
-    .reduce(function(s, r) { return s + r.Nilai; }, 0);
-  // Laba memakai rumus tunggal Laporan Keuangan (_lkLabaRugi) — jangan hitung ulang di sini
-  const lr = _lkLabaRugi(_lkLoad(), dari || '0000-00-00', sampai || '9999-12-31');
-  const labaUsaha            = lr.labaUsaha;
-  const labaRugiAset         = lr.labaRugiAset;
-  const labaBersih           = lr.labaBersih;
-
-  return {
-    success: true,
-    data: semua,
-    summary: {
-      totalPenjualan: totalPenjualan,
-      totalPembelian: totalPembelian,
-      totalPemasukanLain: totalPemasukanLain,
-      totalPengeluaranLain: totalPengeluaranLain,
-      totalTerimaPiutang: totalTerimaPiutang,
-      totalBayarHutang: totalBayarHutang,
-      totalLabaKotor: totalLabaKotor,
-      totalBiayaPembelian: totalBiayaPembelian,
-      totalBagiHasil: totalBagiHasil,
-      labaUsaha: labaUsaha,
-      labaRugiAset: labaRugiAset,
-      labaBersih: labaBersih,
-      jumlahTransaksi: semua.length
-    }
-  };
-}
-
 // ====== LAPORAN KEUANGAN ======
 // Semua laporan direkonstruksi dari transaksi (bukan snapshot), sehingga neraca bisa per tanggal tertentu.
 // Aturan akuntansi yang dipakai:
@@ -2421,7 +2302,7 @@ const BATCH_FNS = {
   getDashboard: getDashboard, getBarang: getBarang, getInventory: getInventory,
   getPenjualan: getPenjualan, getPembelian: getPembelian, getHutangPiutang: getHutangPiutang,
   getModal: getModal, getPemasukanLain: getPemasukanLain, getPengeluaranLain: getPengeluaranLain,
-  getAsetTetap: getAsetTetap, getRekapTransaksi: getRekapTransaksi, getLaporanKeuangan: getLaporanKeuangan,
+  getAsetTetap: getAsetTetap, getLaporanKeuangan: getLaporanKeuangan,
   getKondisiSaatIni: getKondisiSaatIni, getCekHarianHistory: getCekHarianHistory,
   getUsers: getUsers, getSettingsForUser: getSettingsForUser
 };

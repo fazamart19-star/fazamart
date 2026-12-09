@@ -70,7 +70,7 @@ All functions exposed to the frontend are plain GAS global functions, called wit
 **FIFO**: `_alokasiFifo(items)` is the only FIFO allocator (used by `addPenjualan` and `updatePenjualan`); it validates stock aggregated per KodeBarang and writes nothing until `tulis()`. Item input is validated server-side with `_validasiItems`. Date-range filters use `_inRangeStr` (yyyy-MM-dd WITA string compare), matching the `_lk*` reports.
 
 **Performance patterns** (keep when adding features):
-- Read-only endpoints that read several sheets wrap their body in `_readOnly(() => …)` so `getAllData` memoizes each sheet once per request (`getDashboard`, `getKondisiSaatIni`, `getLaporanKeuangan`, `getRekapTransaksi`, `getLaporanAging`, `getBootstrap`). Never use `_readOnly` around code that writes.
+- Read-only endpoints that read several sheets wrap their body in `_readOnly(() => …)` so `getAllData` memoizes each sheet once per request (`getDashboard`, `getKondisiSaatIni`, `getLaporanKeuangan`, `getLaporanAging`, `getBootstrap`). Never use `_readOnly` around code that writes.
 - Multi-row inserts use `_appendRows(sheet, rows)` (one `setValues`, must run inside the script lock); multi-column row updates use `_tulisKolomBaris`. Avoid `appendRow`/`setValue` in loops.
 - `formatDate`/`formatDateTime` are pure JS (WITA = fixed UTC+8); don't call `Utilities.formatDate` per row.
 - `getBootstrap` returns settings + foto + dashboard in one call at startup.

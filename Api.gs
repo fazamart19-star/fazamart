@@ -92,7 +92,6 @@ function _apiFns() {
     pengeluaranKeAset:     { fn: pengeluaranKeAset, auth: 'Admin' },
 
     // Laporan, inventory, dashboard
-    getRekapTransaksi:     { fn: getRekapTransaksi, auth: 'user' },
     getLaporanKeuangan:    { fn: getLaporanKeuangan, auth: 'user' },
     getLaporanAging:       { fn: getLaporanAging, auth: 'user' },
     getInventory:          { fn: getInventory, auth: 'user' },

@@ -351,7 +351,7 @@ function setPageLoading(on) {
 // Setelah login/buka aplikasi (dan setiap selesai mengubah data), data semua menu utama diambil
 // dalam SATU panggilan getBatch lalu disimpan ke cache → pindah menu tampil instan.
 // PENTING: argumen di sini harus IDENTIK dengan argumen yang dipakai loader halaman
-// (loadPenjualan, loadRekapTransaksi, dst.), karena kunci cache = nama fungsi + argumen.
+// (loadPenjualan, loadLaporanKeuangan, dst.), karena kunci cache = nama fungsi + argumen.
 let _prefetchTimer = null;
 let _prefetchRunning = null;
 
@@ -369,9 +369,9 @@ function prefetchRequests() {
     ['getInventory', []], ['getBarang', []],
     ['getHutangPiutang', ['Hutang']], ['getHutangPiutang', ['Piutang']],
     ['getModal', []], ['getAsetTetap', []], ['getPemasukanLain', []], ['getPengeluaranLain', []],
-    ['getRekapTransaksi', [awalBulan, hariIni]], ['getLaporanKeuangan', [awalBulan, hariIni]],
+    ['getLaporanKeuangan', [awalBulan, hariIni]],
     ['getCekHarianHistory', []],
-    ['getDashboard', ['week']], ['getDashboard', ['month']], ['getDashboard', ['year']]
+    ['getDashboard', ['week']]
   ];
   if (isAdmin) reqs.push(['getUsers', []]);
   // Lewati yang masih segar atau sedang diambil (oleh prefetch lain atau oleh halaman yang dibuka)
@@ -1013,7 +1013,6 @@ function showPage(page) {
     modal: 'Modal',
     'aset-tetap': 'Aset Tetap',
     'kas-lain': 'Pemasukan & Pengeluaran',
-    'rekap-transaksi': 'Rekap Transaksi',
     'laporan-keuangan': 'Laporan Keuangan',
     users: 'Manajemen User',
     settings: 'Pengaturan',
@@ -1031,7 +1030,6 @@ function showPage(page) {
     modal: 'Riwayat setoran modal usaha',
     'aset-tetap': 'Kendaraan & peralatan yang dibeli dari modal',
     'kas-lain': 'Pemasukan dan pengeluaran di luar penjualan',
-    'rekap-transaksi': 'Rekap seluruh transaksi per periode',
     'laporan-keuangan': 'Laba rugi, neraca, dan arus kas',
     users: 'Kelola akun pengguna',
     settings: 'Pengaturan aplikasi',
@@ -1050,7 +1048,6 @@ function showPage(page) {
     modal: renderModalPage,
     'aset-tetap': renderAsetTetap,
     'kas-lain': renderKasLain,
-    'rekap-transaksi': renderRekapTransaksi,
     'laporan-keuangan': renderLaporanKeuangan,
     users: renderUsers,
     settings: renderSettings,
@@ -3598,166 +3595,10 @@ async function saveJadikanAset(id) {
   else showToast(res ? res.message : 'Error', 'danger');
 }
 
-// ===== REKAP TRANSAKSI =====
+// ===== HELPER TANGGAL =====
 function _firstDayOfMonth() {
   const d = new Date();
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-01';
-}
-
-async function renderRekapTransaksi() {
-  const dari = _firstDayOfMonth();
-  const sampai = todayStr();
-  $('pageContent').innerHTML = `
-    <div class="filter-bar">
-      <div class="field"><label>Dari</label><input type="date" id="rkDari" value="${dari}"></div>
-      <div class="field"><label>Sampai</label><input type="date" id="rkSampai" value="${sampai}"></div>
-      <button class="btn-secondary btn-sm" onclick="loadRekapTransaksi()">Filter</button>
-      <div style="flex:1"></div>
-      <button class="btn-secondary btn-sm" onclick="printRekapTransaksi()">🖨️ Print</button>
-    </div>
-    <div id="rekapBody"><div class="empty-state">Memuat data...</div></div>
-  `;
-  await loadRekapTransaksi();
-}
-
-async function loadRekapTransaksi() {
-  const dari = $('rkDari') ? $('rkDari').value : null;
-  const sampai = $('rkSampai') ? $('rkSampai').value : null;
-  return apiCached('getRekapTransaksi', dari, sampai, res => {
-  if (!res || !res.success) {
-    $('rekapBody').innerHTML = '<div class="card"><div class="empty-state">Gagal memuat data</div></div>';
-    return;
-  }
-
-  const s = res.summary;
-  const labaBersihClass = s.labaBersih >= 0 ? 'success' : 'danger';
-
-  const summaryHtml = `
-    <div class="stats-grid">
-      <div class="stat-card success">
-        <div class="stat-icon">🛍️</div>
-        <div class="stat-label">Total Penjualan</div>
-        <div class="stat-value">${fmtRp(s.totalPenjualan)}</div>
-      </div>
-      <div class="stat-card warn">
-        <div class="stat-icon">🛒</div>
-        <div class="stat-label">Total Pembelian</div>
-        <div class="stat-value">${fmtRp(s.totalPembelian)}</div>
-      </div>
-      <div class="stat-card info">
-        <div class="stat-icon">➕</div>
-        <div class="stat-label">Pemasukan Lain</div>
-        <div class="stat-value">${fmtRp(s.totalPemasukanLain)}</div>
-      </div>
-      <div class="stat-card danger">
-        <div class="stat-icon">➖</div>
-        <div class="stat-label">Pengeluaran Lain</div>
-        <div class="stat-value">${fmtRp(s.totalPengeluaranLain)}</div>
-      </div>
-      <div class="stat-card success">
-        <div class="stat-icon">📗</div>
-        <div class="stat-label">Terima Piutang</div>
-        <div class="stat-value">${fmtRp(s.totalTerimaPiutang)}</div>
-      </div>
-      <div class="stat-card warn">
-        <div class="stat-icon">📕</div>
-        <div class="stat-label">Bayar Hutang</div>
-        <div class="stat-value">${fmtRp(s.totalBayarHutang)}</div>
-      </div>
-      <div class="stat-card ${labaBersihClass}">
-        <div class="stat-icon">📈</div>
-        <div class="stat-label">Laba Bersih</div>
-        <div class="stat-value">${fmtRp(s.labaBersih)}</div>
-        <div class="stat-meta">Laba Usaha: ${fmtRp(s.labaUsaha)}${s.labaRugiAset ? ' · L/R Jual Aset: ' + fmtRp(s.labaRugiAset) : ''}</div>
-        <div class="stat-meta">Laba Kotor: ${fmtRp(s.totalLabaKotor)}${s.totalBiayaPembelian ? ' · Ongkir beli: −' + fmtRp(s.totalBiayaPembelian) : ''}</div>
-      </div>
-      <div class="stat-card muted">
-        <div class="stat-icon">📋</div>
-        <div class="stat-label">Total Transaksi</div>
-        <div class="stat-value">${s.jumlahTransaksi}</div>
-      </div>
-    </div>
-  `;
-
-  if (res.data.length === 0) {
-    $('rekapBody').innerHTML = summaryHtml +
-      '<div class="card"><div class="empty-state"><div class="icon">📑</div>Tidak ada transaksi pada periode ini</div></div>';
-    return;
-  }
-
-  const tipeCfg = {
-    'Penjualan':       { badge: 'success', label: 'Penjualan',        sign: '+', color: 'var(--success)' },
-    'Pembelian':       { badge: 'warning', label: 'Pembelian',        sign: '−', color: 'var(--danger)'  },
-    'PemasukanLain':   { badge: 'info',    label: 'Pemasukan Lain',   sign: '+', color: 'var(--success)' },
-    'PengeluaranLain': { badge: 'danger',  label: 'Pengeluaran Lain', sign: '−', color: 'var(--danger)'  },
-    'TerimaPiutang':   { badge: 'success', label: 'Terima Piutang',   sign: '+', color: 'var(--success)' },
-    'BayarHutang':     { badge: 'warning', label: 'Bayar Hutang',     sign: '−', color: 'var(--danger)'  },
-    'BeliAset':        { badge: 'neutral', label: 'Beli Aset',        sign: '−', color: 'var(--danger)'  },
-    'JualAset':        { badge: 'info',    label: 'Jual Aset',        sign: '+', color: 'var(--success)' }
-  };
-
-  const rows = res.data.map(r => {
-    const cfg = tipeCfg[r.Tipe] || { badge: 'neutral', label: r.Tipe, sign: '', color: '' };
-    const statusBadge = r.Status === 'Lunas'
-      ? `<span class="badge success">Lunas</span>`
-      : `<span class="badge warning">${escapeHtml(r.Status)}</span>`;
-    return `
-      <tr>
-        <td>${r.Tanggal}</td>
-        <td><span class="badge ${cfg.badge}">${cfg.label}</span></td>
-        <td>${escapeHtml(r.Keterangan)}</td>
-        <td class="num fw-600" style="color:${cfg.color}">${cfg.sign}${fmtRp(r.Nilai)}</td>
-        <td>${statusBadge}</td>
-      </tr>
-    `;
-  }).join('');
-
-  $('rekapBody').innerHTML = summaryHtml + `
-    <div class="card" id="rekapTableCard">
-      <div class="table-wrap">
-        <table class="table">
-          <thead>
-            <tr>
-              <th>Tanggal</th>
-              <th>Tipe</th>
-              <th>Keterangan</th>
-              <th class="num">Nilai</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>
-    </div>
-  `;
-  });
-}
-
-function printRekapTransaksi() {
-  const dari = $('rkDari') ? $('rkDari').value : '-';
-  const sampai = $('rkSampai') ? $('rkSampai').value : '-';
-  const tableCard = $('rekapTableCard');
-  if (!tableCard) { showToast('Muat data dulu sebelum print', 'warning'); return; }
-  const win = window.open('', '_blank');
-  win.document.write(`
-    <html><head><title>Rekap Transaksi ${dari} s/d ${sampai}</title>
-    <style>
-      body { font-family: sans-serif; font-size: 12px; padding: 20px; }
-      h2 { margin-bottom: 4px; }
-      p { margin: 0 0 16px; color: #666; }
-      table { width: 100%; border-collapse: collapse; }
-      th, td { border: 1px solid #ddd; padding: 6px 10px; text-align: left; }
-      th { background: #f5f5f5; }
-      .num { text-align: right; }
-    </style></head>
-    <body>
-      <h2>Rekap Transaksi</h2>
-      <p>Periode: ${dari} s/d ${sampai}</p>
-      ${tableCard.innerHTML}
-      <script>window.print(); window.close();<\/script>
-    </body></html>
-  `);
-  win.document.close();
 }
 
 // ===== USERS (ADMIN) =====
