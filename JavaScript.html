@@ -5820,34 +5820,202 @@ function lkExportCsv() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+// ---- Cetak / PDF: pilih laporan → satu dokumen, tiap laporan mulai di halaman baru ----
 function lkPrint() {
-  const sp = lkState.spec;
-  if (!sp) { showToast('Pilih laporan tabel (bukan Ringkasan) untuk dicetak', 'warning'); return; }
-  const who = state.user ? (state.user.namaLengkap || state.user.NamaLengkap || state.user.username || '') : '';
-  const win = window.open('', '_blank');
-  if (!win) { showToast('Pop-up diblokir browser', 'warning'); return; }
-  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(sp.title)}</title><style>
-    body{font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#111;padding:28px}
-    .kop{border-bottom:3px double #333;padding-bottom:8px;margin-bottom:16px;text-align:center}
-    .kop b{font-size:20px;display:block} .kop span{color:#555;letter-spacing:1px;font-size:11px}
-    h2{text-align:center;margin:0;font-size:16px} .sub{text-align:center;color:#555;margin:2px 0 14px}
-    table{width:100%;border-collapse:collapse} th{background:#f0f0f0;border-top:1px solid #333;border-bottom:1px solid #333;padding:6px 8px;text-align:left}
-    td{padding:4px 8px} .num{text-align:right;font-variant-numeric:tabular-nums} th.num{text-align:right} .neg{color:#b00020}
-    .r-head td{font-weight:700;padding-top:10px} .r-sub td{font-weight:600;border-top:1px solid #999}
-    .r-total td{font-weight:700;border-top:1px solid #333;background:#fafafa}
-    .r-grand td{font-weight:700;border-top:1px solid #333;border-bottom:3px double #333;background:#f5f5f5}
-    .r-note td{color:#555;font-style:italic;padding-top:10px}
-    .ttd{display:flex;justify-content:space-between;margin-top:56px;text-align:center}.ttd div{width:200px}.ttd .ln{margin-top:56px;border-top:1px solid #333;padding-top:2px}
-    .foot{margin-top:24px;color:#777;font-size:10px}
-    @media print{body{padding:0}}
-  </style></head><body>
-    <div class="kop"><b>FAZA MART</b><span>HARGA BERSAHABAT</span></div>
-    <h2>${escapeHtml(sp.title.toUpperCase())}</h2><div class="sub">${escapeHtml(sp.subtitle)}<br>Disajikan dalam Rupiah (Rp)</div>
-    ${lkTableHtml(sp)}
-    <div class="ttd"><div>Dibuat oleh,<div class="ln">${escapeHtml(who)}</div></div><div>Mengetahui,<div class="ln">Pemilik</div></div></div>
-    <div class="foot">Dicetak ${new Date().toLocaleString('id-ID')} oleh ${escapeHtml(who)}</div>
-    <script>window.onload=function(){window.print();}<\/script>
-  </body></html>`);
-  win.document.close();
+  const d = lkState.data;
+  if (!d) { showToast('Laporan belum dimuat', 'warning'); return; }
+  const list = LK_TABS.map(t => `<label class="lk-pilih-item">
+      <input type="checkbox" name="lkCetak" value="${t[0]}" ${t[0] === lkState.tab ? 'checked' : ''}>
+      <span>${escapeHtml(t[1] === 'Ringkasan' ? 'Ringkasan Kinerja' : t[1])}</span></label>`).join('');
+  openModal('Cetak / PDF Laporan', `
+    <div class="lk-pilih">
+      <div class="lk-pilih-info">Periode <b>${escapeHtml(d.periode.dari)}</b> s/d <b>${escapeHtml(d.periode.sampai)}</b>.
+        Setiap laporan dimulai di halaman baru dengan kop Faza Mart.</div>
+      <div class="lk-pilih-aksi">
+        <button type="button" class="btn-secondary btn-sm" onclick="lkPilihSemua(true)">Pilih semua</button>
+        <button type="button" class="btn-secondary btn-sm" onclick="lkPilihSemua(false)">Kosongkan</button>
+      </div>
+      <div class="lk-pilih-list">${list}</div>
+    </div>
+    <div class="modal-footer" style="margin:20px -24px -24px;">
+      <button class="btn-secondary" onclick="closeModal()">Batal</button>
+      <button class="btn-primary" onclick="lkPrintRun()">🖨️ Cetak</button>
+    </div>`, { small: true });
 }
+
+function lkPilihSemua(v) {
+  document.querySelectorAll('input[name="lkCetak"]').forEach(el => { el.checked = v; });
+}
+
+async function lkPrintRun() {
+  const d = lkState.data;
+  const pilih = Array.from(document.querySelectorAll('input[name="lkCetak"]:checked')).map(el => el.value);
+  if (!d) return;
+  if (!pilih.length) { showToast('Pilih minimal satu laporan', 'warning'); return; }
+  // Buka jendela langsung di handler klik (sebelum await) agar tidak diblokir pop-up
+  const win = window.open('', '_blank');
+  if (!win) { showToast('Pop-up diblokir browser — izinkan pop-up untuk mencetak', 'warning'); return; }
+  win.document.write('<!doctype html><title>Menyiapkan laporan…</title><p style="font-family:sans-serif;padding:24px;color:#555">Menyiapkan laporan…</p>');
+  closeModal();
+  try {
+    if (pilih.indexOf('aging') >= 0 && !lkState.aging) {
+      const res = await api('getLaporanAging', d.periode.sampai);
+      if (!res || !res.success) throw new Error((res && res.message) || 'Gagal memuat umur hutang & piutang');
+      lkState.aging = res.data;
+    }
+    if (pilih.indexOf('persediaan') >= 0 && !lkState.inv) {
+      const res = await api('getInventory');
+      if (!res || !res.success) throw new Error((res && res.message) || 'Gagal memuat persediaan');
+      lkState.inv = res.data;
+    }
+    const sections = pilih.map(k => {
+      if (k === 'ringkasan') {
+        return { title: 'Ringkasan Kinerja', sub: 'Periode ' + d.periode.dari + ' s/d ' + d.periode.sampai, body: lkPrintRingkasan(d) };
+      }
+      const sp = k === 'labarugi' ? lkSpecLabaRugi(d) : k === 'neraca' ? lkSpecNeraca(d) : k === 'aruskas' ? lkSpecArusKas(d)
+        : k === 'modal' ? lkSpecModal(d) : k === 'aging' ? lkSpecAging(lkState.aging) : lkSpecPersediaan(lkState.inv);
+      return { title: sp.title, sub: sp.subtitle, body: lkTableHtml(sp) };
+    });
+    win.document.open();
+    win.document.write(lkPrintDoc(sections, d));
+    win.document.close();
+  } catch (e) {
+    win.close();
+    showToast(e.message || 'Gagal menyiapkan laporan', 'danger');
+  }
+}
+
+// Logo Faza Mart: data URI PNG yang sudah ada di CSS (.fm-logo-img, LoginAssets.html)
+function _lkLogo() {
+  let el = document.querySelector('.fm-logo-img'), tmp = null;
+  if (!el) {
+    tmp = el = document.createElement('div');
+    el.className = 'fm-logo-img';
+    el.style.display = 'none';
+    document.body.appendChild(el);
+  }
+  const bg = getComputedStyle(el).backgroundImage || '';
+  if (tmp) tmp.remove();
+  const m = bg.match(/^url\(["']?([\s\S]*?)["']?\)$/);
+  return m ? m[1] : '';
+}
+
+function _lkToko() {
+  const s = state.settings || {};
+  // Abaikan isian bawaan setup yang belum diganti
+  const isi = v => { v = String(v || '').trim(); return !v || /^isi /i.test(v) || /^[0\s-]+$/.test(v) ? '' : v; };
+  return {
+    nama: isi(s.namaToko) || 'Faza Mart',
+    kontak: [isi(s.alamatToko), isi(s.teleponToko) ? 'Telp. ' + isi(s.teleponToko) : '', isi(s.emailToko)].filter(Boolean)
+  };
+}
+
+function lkPrintRingkasan(d) {
+  const r = d.ringkasan, n = d.neraca, lr = d.labaRugi;
+  const x = (v, s) => v == null || !isFinite(v) ? '-' : Number(v).toFixed(1).replace('.', ',') + (s || '');
+  const rasio = r.omzet > 0 ? n.piutang / r.omzet * 100 : null;
+  const kartu = (cls, label, val, meta) => `<div class="kpi ${cls}"><div class="kpi-l">${label}</div>
+    <div class="kpi-v">${val}</div>${meta ? `<div class="kpi-m">${meta}</div>` : ''}</div>`;
+  const tren = d.trendBulanan && d.trendBulanan.length ? (lkTrendChart(d.trendBulanan).match(/<svg[\s\S]*<\/svg>/) || [''])[0] : '';
+  return `<div class="kpis">
+      ${kartu('brand', 'Penjualan Bersih', fmtRp(r.omzet), lr.jumlahTransaksi + ' transaksi')}
+      ${kartu('good', 'Laba Kotor', fmtRp(r.labaKotor), 'Margin ' + x(r.marginKotor, '%'))}
+      ${kartu(r.labaBersih >= 0 ? 'good' : 'bad', 'Laba Bersih', fmtRp(r.labaBersih),
+        'Laba usaha ' + fmtRp(lr.labaUsaha) + ' · margin ' + x(r.marginBersih, '%') + (lr.labaRugiAset ? ' · jual aset ' + fmtRp(lr.labaRugiAset) : ''))}
+      ${kartu('', 'Kas', fmtRp(n.kas), 'per ' + escapeHtml(n.tanggal))}
+      ${kartu('', 'Persediaan', fmtRp(n.persediaan), 'Perputaran ' + x(r.perputaranPersediaan, '×'))}
+      ${kartu('', 'Piutang', fmtRp(n.piutang), 'DSO ' + x(r.dso, ' hari'))}
+      ${kartu('', 'Hutang', fmtRp(n.hutang), '')}
+      ${kartu('', 'Rasio Lancar', x(r.currentRatio, '×'), 'Aset lancar ÷ hutang')}
+      ${kartu(rasio == null ? '' : rasio <= 20 ? 'good' : rasio <= 30 ? 'warn' : 'bad', 'Piutang ÷ Penjualan', x(rasio, '%'),
+        rasio == null ? 'Belum ada penjualan' : rasio <= 20 ? 'Aman (batas ≤ 20–30%)' : rasio <= 30 ? 'Waspada' : 'Tinggi — batasi piutang baru')}
+    </div>
+    ${tren ? `<div class="chart"><div class="chart-t">Tren Bulanan
+      <span><i style="background:#f26522"></i>Penjualan bersih <i style="background:#16a34a"></i>Laba bersih</span></div>${tren}</div>` : ''}`;
+}
+
+function lkPrintDoc(sections, d) {
+  const toko = _lkToko(), logo = _lkLogo();
+  const who = escapeHtml(state.user ? (state.user.namaLengkap || state.user.NamaLengkap || state.user.username || '') : '');
+  const waktu = escapeHtml(new Date().toLocaleString('id-ID', { dateStyle: 'long', timeStyle: 'short' }));
+  const nama = escapeHtml(toko.nama);
+  const kop = `<header class="kop">
+      ${logo ? `<img class="kop-logo" src="${escapeHtml(logo)}" alt="">` : ''}
+      <div class="kop-t">
+        <div class="kop-n">${escapeHtml(toko.nama.toUpperCase())}</div>
+        <div class="kop-tag">HARGA BERSAHABAT</div>
+        ${toko.kontak.length ? `<div class="kop-k">${toko.kontak.map(escapeHtml).join('<span class="dot">•</span>')}</div>` : ''}
+      </div>
+      <div class="kop-r">LAPORAN<br>KEUANGAN</div>
+    </header>`;
+  const toc = sections.length > 1 ? `<div class="toc"><div class="toc-t">Isi dokumen ini</div>
+      <ol>${sections.map(s => `<li>${escapeHtml(s.title)}</li>`).join('')}</ol></div>` : '';
+  const isi = sections.map((s, i) => `<section class="lap">
+      ${kop}
+      <div class="jdl">
+        <div class="jdl-k">${nama} · Laporan Keuangan${sections.length > 1 ? ' · ' + (i + 1) + '/' + sections.length : ''}</div>
+        <h1>${escapeHtml(s.title)}</h1>
+        <div class="jdl-s">${escapeHtml(s.sub)} · Disajikan dalam Rupiah (Rp)</div>
+      </div>
+      ${i === 0 ? toc : ''}
+      ${s.body}
+      <footer class="foot"><span>Dicetak ${waktu}${who ? ' oleh ' + who : ''}</span><span>${nama} · Harga Bersahabat</span></footer>
+    </section>`).join('');
+  return `<!doctype html><html lang="id"><head><meta charset="utf-8">
+    <title>Laporan Keuangan ${nama} ${escapeHtml(d.periode.dari)} sd ${escapeHtml(d.periode.sampai)}</title>
+    <style>${LK_PRINT_CSS}</style></head><body>${isi}
+    <script>window.onload=function(){setTimeout(function(){window.print();},250);};<\/script></body></html>`;
+}
+
+const LK_PRINT_CSS = `
+  :root{--brand:#f26522;--brand-dark:#d14e0e;--navy:#0f1b33;--success:#16a34a;--danger:#dc2626;--border:#e5e7eb;--text-muted:#6b7280}
+  *{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  @page{size:A4;margin:12mm 12mm 14mm}
+  body{margin:0;font-family:"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;font-size:11.5px;color:#1f2937;background:#e9ecf2}
+  .lap{background:#fff;width:210mm;max-width:100%;margin:16px auto;padding:13mm 12mm;box-shadow:0 4px 18px rgba(15,27,51,.12)}
+  .lap+.lap{break-before:page;page-break-before:always}
+  @media print{body{background:#fff}.lap{width:auto;margin:0;padding:0;box-shadow:none}}
+  .kop{display:flex;align-items:center;gap:14px;padding-bottom:12px;border-bottom:4px solid var(--brand);position:relative}
+  .kop:after{content:"";position:absolute;left:0;right:0;bottom:-8px;border-bottom:1.5px solid var(--navy)}
+  .kop-logo{width:62px;height:62px;object-fit:contain;flex-shrink:0}
+  .kop-t{flex:1;min-width:0}
+  .kop-n{font-size:23px;font-weight:800;color:var(--navy);letter-spacing:.6px;line-height:1.1}
+  .kop-tag{font-size:9.5px;font-weight:700;color:var(--brand);letter-spacing:3.5px;margin-top:3px}
+  .kop-k{font-size:9.5px;color:#4b5563;margin-top:6px}
+  .kop-k .dot{color:var(--brand);margin:0 7px}
+  .kop-r{flex-shrink:0;text-align:center;font-size:9.5px;font-weight:800;color:#fff;background:var(--navy);padding:9px 13px;border-radius:8px;letter-spacing:1.8px;line-height:1.45;border-bottom:3px solid var(--brand)}
+  .jdl{text-align:center;margin:24px 0 14px}
+  .jdl-k{font-size:9px;letter-spacing:2.5px;color:var(--brand);font-weight:700;text-transform:uppercase}
+  .jdl h1{margin:5px 0 4px;font-size:19px;color:var(--navy);letter-spacing:.3px}
+  .jdl-s{font-size:10.5px;color:#6b7280}
+  .toc{margin:0 auto 16px;max-width:420px;border:1px solid #fbd5bf;background:#fff8f3;border-radius:8px;padding:9px 14px}
+  .toc-t{font-size:9.5px;font-weight:800;letter-spacing:1.5px;color:var(--brand-dark);text-transform:uppercase}
+  .toc ol{margin:5px 0 0;padding-left:18px;columns:2;column-gap:24px;font-size:10.5px}
+  table.report-table{width:100%;border-collapse:collapse}
+  thead{display:table-header-group}
+  tr{break-inside:avoid;page-break-inside:avoid}
+  th{background:var(--navy);color:#fff;font-size:9.5px;font-weight:700;letter-spacing:.9px;text-transform:uppercase;padding:8px 9px;text-align:left}
+  th.num{text-align:right}
+  td{padding:5px 9px;border-bottom:1px solid #f0f1f4}
+  .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .neg{color:#b91c1c}
+  .r-head td{color:var(--brand-dark);font-weight:800;font-size:10.5px;letter-spacing:.6px;padding-top:13px;border-bottom:1.5px solid #fbd5bf}
+  .r-sub td{font-weight:700;border-top:1px solid #9ca3af;background:#fafafa}
+  .r-total td{font-weight:800;background:#fff1e8;border-top:1.5px solid var(--brand);border-bottom:1.5px solid var(--brand)}
+  .r-grand td{font-weight:800;background:var(--navy);color:#fff;font-size:12px;padding:9px}
+  .r-grand td.neg{color:#fecaca}
+  .r-note td{font-style:italic;color:#4b5563;background:#f9fafb;border-left:3px solid var(--brand);padding:7px 10px;font-size:10px}
+  .foot{display:flex;justify-content:space-between;gap:12px;margin-top:18px;padding-top:7px;border-top:1px solid var(--border);font-size:9px;color:#6b7280}
+  .kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+  .kpi{border:1px solid var(--border);border-left:4px solid var(--navy);border-radius:8px;padding:10px 12px;break-inside:avoid}
+  .kpi.brand{border-left-color:var(--brand)}.kpi.good{border-left-color:var(--success)}.kpi.warn{border-left-color:#f59e0b}.kpi.bad{border-left-color:var(--danger)}
+  .kpi-l{font-size:9px;text-transform:uppercase;letter-spacing:.9px;color:#6b7280;font-weight:700}
+  .kpi-v{font-size:16px;font-weight:800;color:var(--navy);margin-top:4px}
+  .kpi-m{font-size:9.5px;color:#6b7280;margin-top:3px}
+  .chart{margin-top:16px;border:1px solid var(--border);border-radius:8px;padding:10px 12px;break-inside:avoid}
+  .chart-t{display:flex;justify-content:space-between;align-items:center;font-weight:800;color:var(--navy);font-size:11.5px;margin-bottom:4px}
+  .chart-t span{font-weight:400;font-size:9.5px;color:#6b7280}
+  .chart-t i{display:inline-block;width:9px;height:9px;border-radius:2px;margin:0 4px 0 10px;vertical-align:middle}
+  .chart svg{display:block;width:100%;height:auto}
+`;
 </script>

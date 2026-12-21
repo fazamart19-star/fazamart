@@ -1392,6 +1392,15 @@ tr.row-pending td { opacity: .7; }
 .tc-scroll { overflow-x: auto; }
 .tc-scroll .tc { min-width: 100%; }
 
+/* ---- Laporan Keuangan: dialog cetak ---- */
+.lk-pilih-info { font-size: 13px; color: var(--text-muted); margin-bottom: 12px; line-height: 1.5; }
+.lk-pilih-aksi { display: flex; gap: 8px; margin-bottom: 10px; }
+.lk-pilih-list { display: grid; gap: 6px; }
+.lk-pilih-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; cursor: pointer; font-size: 14px; font-weight: 600; }
+.lk-pilih-item:hover { border-color: var(--brand); background: var(--brand-soft); }
+.lk-pilih-item input { accent-color: var(--brand); width: 17px; height: 17px; margin: 0; }
+.lk-pilih-item:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
+
 /* ---- Analisa ---- */
 #anBody .dash-card { margin-bottom: 16px; }
 #anBody .dt td.num { white-space: nowrap; }
