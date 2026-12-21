@@ -5950,31 +5950,73 @@ function lkPrintDoc(sections, d) {
     </header>`;
   const toc = sections.length > 1 ? `<div class="toc"><div class="toc-t">Isi dokumen ini</div>
       <ol>${sections.map(s => `<li>${escapeHtml(s.title)}</li>`).join('')}</ol></div>` : '';
+  // Tiap laporan = lembar A4 penuh. Struktur tabel-CSS: spacer atas (diulang di tiap halaman),
+  // isi (mengisi sisa tinggi), footer menempel di dasar halaman (juga diulang).
+  const deco = lkDecoHtml(logo);
   const isi = sections.map((s, i) => `<section class="lap">
-      ${kop}
-      <div class="jdl">
-        <div class="jdl-k">${nama} · Laporan Keuangan${sections.length > 1 ? ' · ' + (i + 1) + '/' + sections.length : ''}</div>
-        <h1>${escapeHtml(s.title)}</h1>
-        <div class="jdl-s">${escapeHtml(s.sub)} · Disajikan dalam Rupiah (Rp)</div>
+      <div class="deco deco-lap">${deco}</div>
+      <div class="sheet">
+        <div class="sh-g sh-top"><div class="sh-r"><div class="sh-c"></div></div></div>
+        <div class="sh-g sh-body"><div class="sh-r"><div class="sh-c">
+          ${kop}
+          <div class="jdl">
+            <div class="jdl-k">${nama} · Laporan Keuangan${sections.length > 1 ? ' · ' + (i + 1) + '/' + sections.length : ''}</div>
+            <h1>${escapeHtml(s.title)}</h1>
+            <div class="orn"><i></i></div>
+            <div class="jdl-s">${escapeHtml(s.sub)} · Disajikan dalam Rupiah (Rp)</div>
+          </div>
+          ${i === 0 ? toc : ''}
+          ${s.body}
+        </div></div></div>
+        <div class="sh-g sh-bot"><div class="sh-r"><div class="sh-c">
+          <div class="foot"><span>Dicetak ${waktu}${who ? ' oleh ' + who : ''}</span><span>${nama} · Harga Bersahabat</span></div>
+        </div></div></div>
       </div>
-      ${i === 0 ? toc : ''}
-      ${s.body}
-      <footer class="foot"><span>Dicetak ${waktu}${who ? ' oleh ' + who : ''}</span><span>${nama} · Harga Bersahabat</span></footer>
     </section>`).join('');
   return `<!doctype html><html lang="id"><head><meta charset="utf-8">
     <title>Laporan Keuangan ${nama} ${escapeHtml(d.periode.dari)} sd ${escapeHtml(d.periode.sampai)}</title>
-    <style>${LK_PRINT_CSS}</style></head><body>${isi}
+    <style>${LK_PRINT_CSS}</style></head><body><div class="deco deco-print">${deco}</div>${isi}
     <script>window.onload=function(){setTimeout(function(){window.print();},250);};<\/script></body></html>`;
+}
+
+// Lapisan dekorasi satu halaman: latar halus, watermark logo, bingkai ganda + ornamen sudut
+function lkDecoHtml(logo) {
+  return `<div class="d-bg"></div>${logo ? `<img class="d-wm" src="${escapeHtml(logo)}" alt="">` : ''}
+    <div class="d-frame"><i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i><i class="dm t"></i><i class="dm b"></i></div>`;
 }
 
 const LK_PRINT_CSS = `
   :root{--brand:#f26522;--brand-dark:#d14e0e;--navy:#0f1b33;--success:#16a34a;--danger:#dc2626;--border:#e5e7eb;--text-muted:#6b7280}
   *{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-  @page{size:A4;margin:12mm 12mm 14mm}
+  @page{size:A4;margin:0}
   body{margin:0;font-family:"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;font-size:11.5px;color:#1f2937;background:#e9ecf2}
-  .lap{background:#fff;width:210mm;max-width:100%;margin:16px auto;padding:13mm 12mm;box-shadow:0 4px 18px rgba(15,27,51,.12)}
+  .lap{position:relative;width:210mm;margin:16px auto;background:#fff;box-shadow:0 4px 18px rgba(15,27,51,.14);overflow:hidden}
   .lap+.lap{break-before:page;page-break-before:always}
-  @media print{body{background:#fff}.lap{width:auto;margin:0;padding:0;box-shadow:none}}
+  /* Lembar A4 seragam: tinggi 295mm (sisa 2mm agar tidak meluber ke halaman kosong) */
+  .sheet{position:relative;z-index:1;display:table;width:100%;table-layout:fixed;height:295mm}
+  .sh-g{display:table-row-group}.sh-top{display:table-header-group}.sh-bot{display:table-footer-group}
+  .sh-r{display:table-row}.sh-c{display:table-cell;padding:0 16mm;vertical-align:top}
+  .sh-top .sh-r{height:13mm}.sh-bot .sh-r{height:17mm}.sh-bot .sh-c{vertical-align:bottom;padding-bottom:12mm}
+  /* Dekorasi: di layar per lembar (.deco-lap), saat cetak satu lapisan fixed yang diulang di setiap halaman */
+  .deco{position:absolute;inset:0;pointer-events:none;z-index:0;overflow:hidden}
+  .deco-print{display:none}
+  .d-bg{position:absolute;inset:0;background:radial-gradient(circle at 100% 0,rgba(242,101,34,.10) 0,rgba(242,101,34,0) 62mm),radial-gradient(circle at 0 100%,rgba(15,27,51,.07) 0,rgba(15,27,51,0) 70mm),linear-gradient(180deg,#fffdfb,#fff6ee)}
+  .d-wm{position:absolute;left:50%;top:54%;width:108mm;height:108mm;transform:translate(-50%,-50%);object-fit:contain;opacity:.055}
+  .d-frame{position:absolute;inset:6mm;border:1.3px solid var(--brand);border-radius:3mm}
+  .d-frame:before{content:"";position:absolute;inset:1.6mm;border:.6px solid rgba(15,27,51,.5);border-radius:2mm}
+  .d-frame .c{position:absolute;width:11mm;height:11mm;border:0 solid var(--brand)}
+  .c.tl{left:-1.5px;top:-1.5px;border-top-width:3.5px;border-left-width:3.5px;border-top-left-radius:3mm}
+  .c.tr{right:-1.5px;top:-1.5px;border-top-width:3.5px;border-right-width:3.5px;border-top-right-radius:3mm}
+  .c.bl{left:-1.5px;bottom:-1.5px;border-bottom-width:3.5px;border-left-width:3.5px;border-bottom-left-radius:3mm}
+  .c.br{right:-1.5px;bottom:-1.5px;border-bottom-width:3.5px;border-right-width:3.5px;border-bottom-right-radius:3mm}
+  .d-frame .dm{position:absolute;left:50%;width:2.6mm;height:2.6mm;margin-left:-1.3mm;background:var(--brand);border:1.5px solid #fff8f3;transform:rotate(45deg)}
+  .dm.t{top:-1.5mm}.dm.b{bottom:-1.5mm}
+  @media print{
+    html,body{background:none}
+    .lap{width:210mm;margin:0;box-shadow:none;background:none;overflow:visible}
+    .deco-lap{display:none}
+    .deco-print{display:block;position:fixed;inset:0;z-index:-1}
+  }
   .kop{display:flex;align-items:center;gap:14px;padding-bottom:12px;border-bottom:4px solid var(--brand);position:relative}
   .kop:after{content:"";position:absolute;left:0;right:0;bottom:-8px;border-bottom:1.5px solid var(--navy)}
   .kop-logo{width:62px;height:62px;object-fit:contain;flex-shrink:0}
@@ -5988,6 +6030,10 @@ const LK_PRINT_CSS = `
   .jdl-k{font-size:9px;letter-spacing:2.5px;color:var(--brand);font-weight:700;text-transform:uppercase}
   .jdl h1{margin:5px 0 4px;font-size:19px;color:var(--navy);letter-spacing:.3px}
   .jdl-s{font-size:10.5px;color:#6b7280}
+  .orn{display:flex;align-items:center;gap:8px;width:62mm;margin:7px auto 7px}
+  .orn:before,.orn:after{content:"";flex:1;height:1px}
+  .orn:before{background:linear-gradient(90deg,rgba(242,101,34,0),var(--brand))}.orn:after{background:linear-gradient(270deg,rgba(242,101,34,0),var(--brand))}
+  .orn i{width:7px;height:7px;background:var(--brand);transform:rotate(45deg);box-shadow:0 0 0 2px #fff6ee,0 0 0 3px var(--brand)}
   .toc{margin:0 auto 16px;max-width:420px;border:1px solid #fbd5bf;background:#fff8f3;border-radius:8px;padding:9px 14px}
   .toc-t{font-size:9.5px;font-weight:800;letter-spacing:1.5px;color:var(--brand-dark);text-transform:uppercase}
   .toc ol{margin:5px 0 0;padding-left:18px;columns:2;column-gap:24px;font-size:10.5px}
@@ -6000,19 +6046,19 @@ const LK_PRINT_CSS = `
   .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
   .neg{color:#b91c1c}
   .r-head td{color:var(--brand-dark);font-weight:800;font-size:10.5px;letter-spacing:.6px;padding-top:13px;border-bottom:1.5px solid #fbd5bf}
-  .r-sub td{font-weight:700;border-top:1px solid #9ca3af;background:#fafafa}
-  .r-total td{font-weight:800;background:#fff1e8;border-top:1.5px solid var(--brand);border-bottom:1.5px solid var(--brand)}
+  .r-sub td{font-weight:700;border-top:1px solid #9ca3af;background:rgba(250,250,250,.55)}
+  .r-total td{font-weight:800;background:rgba(255,236,222,.9);border-top:1.5px solid var(--brand);border-bottom:1.5px solid var(--brand)}
   .r-grand td{font-weight:800;background:var(--navy);color:#fff;font-size:12px;padding:9px}
   .r-grand td.neg{color:#fecaca}
-  .r-note td{font-style:italic;color:#4b5563;background:#f9fafb;border-left:3px solid var(--brand);padding:7px 10px;font-size:10px}
-  .foot{display:flex;justify-content:space-between;gap:12px;margin-top:18px;padding-top:7px;border-top:1px solid var(--border);font-size:9px;color:#6b7280}
+  .r-note td{font-style:italic;color:#4b5563;background:rgba(255,255,255,.7);border-left:3px solid var(--brand);padding:7px 10px;font-size:10px}
+  .foot{display:flex;justify-content:space-between;gap:12px;padding-top:7px;border-top:1px solid #f3c9ad;font-size:9px;color:#6b7280}
   .kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-  .kpi{border:1px solid var(--border);border-left:4px solid var(--navy);border-radius:8px;padding:10px 12px;break-inside:avoid}
+  .kpi{border:1px solid var(--border);border-left:4px solid var(--navy);border-radius:8px;padding:10px 12px;break-inside:avoid;background:rgba(255,255,255,.78)}
   .kpi.brand{border-left-color:var(--brand)}.kpi.good{border-left-color:var(--success)}.kpi.warn{border-left-color:#f59e0b}.kpi.bad{border-left-color:var(--danger)}
   .kpi-l{font-size:9px;text-transform:uppercase;letter-spacing:.9px;color:#6b7280;font-weight:700}
   .kpi-v{font-size:16px;font-weight:800;color:var(--navy);margin-top:4px}
   .kpi-m{font-size:9.5px;color:#6b7280;margin-top:3px}
-  .chart{margin-top:16px;border:1px solid var(--border);border-radius:8px;padding:10px 12px;break-inside:avoid}
+  .chart{margin-top:16px;border:1px solid var(--border);border-radius:8px;padding:10px 12px;break-inside:avoid;background:rgba(255,255,255,.78)}
   .chart-t{display:flex;justify-content:space-between;align-items:center;font-weight:800;color:var(--navy);font-size:11.5px;margin-bottom:4px}
   .chart-t span{font-weight:400;font-size:9.5px;color:#6b7280}
   .chart-t i{display:inline-block;width:9px;height:9px;border-radius:2px;margin:0 4px 0 10px;vertical-align:middle}
