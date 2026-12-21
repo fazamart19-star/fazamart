@@ -3867,7 +3867,7 @@ function anBarChart(labels, series, opts) {
 }
 
 // Grafik garis SVG; nilai null = tidak ada data (garis terputus). series: [{name, color, vals}]
-function anLineChart(labels, series, fmt) {
+function anLineChart(labels, series, fmt, axis) {
   const n = labels.length;
   const semua = [];
   series.forEach(s => s.vals.forEach(v => { if (v != null && isFinite(v)) semua.push(v); }));
@@ -3890,7 +3890,7 @@ function anLineChart(labels, series, fmt) {
   const minW = n > 40 ? n * 9 : 0;
   return `${_anLegend(series)}
     <div class="tc-scroll"><div class="tc"${minW ? ` style="min-width:${minW}px"` : ''}>
-      ${_anYAxis(max, fmtAxis)}
+      ${_anYAxis(max, axis || fmtAxis)}
       <div class="tc-main">
         <div class="tc-plot an-line"><div class="tc-grid">${'<span></span>'.repeat(5)}</div>
           <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${paths}</svg>
@@ -3912,7 +3912,7 @@ function _anTabel(judul, sub, cols, rows, opts) {
     <div class="dash-card-head"><div>
       <div class="dash-title">${escapeHtml(judul)}</div>
       ${sub ? `<div class="dash-sub">${sub}</div>` : ''}
-    </div></div>
+    </div>${opts.kanan || ''}</div>
     <div class="dt-wrap an-scroll"><table class="dt"><thead><tr>${th}</tr></thead><tbody>${body}</tbody></table></div>
   </div>`;
 }
@@ -3978,14 +3978,14 @@ function anHtmlBarang() {
   let tren;
   if (anState.view === 'table') {
     tren = _anTabel('Tren bulanan · ' + it.n, 'Omzet = subtotal baris sebelum diskon nota',
-      ['Bulan', '#Qty', '#Omzet', '#Laba Kotor', '#Margin', '#Harga Jual Rata', '#HPP Rata', '#Qty Beli', '#Harga Beli Rata'], trenRows);
+      ['Bulan', '#Qty', '#Omzet', '#Laba Kotor', '#Margin', '#Harga Jual Rata', '#HPP Rata', '#Qty Beli', '#Harga Beli Rata'], trenRows, { kanan: seg });
   } else {
     anState.csv.push({ judul: 'Tren bulanan · ' + it.n,
       cols: ['Bulan', 'Qty', 'Omzet', 'Laba Kotor', 'Margin', 'Harga Jual Rata', 'HPP Rata', 'Qty Beli', 'Harga Beli Rata'],
       rows: trenRows.map(x => x.r) });
     tren = _anCard(icoSvg('bars') + ' Jumlah terjual per bulan', escapeHtml(it.n) + ' · ' + escapeHtml(labels[0]) + ' → ' + escapeHtml(labels[labels.length - 1]),
-      anBarChart(labels, [{ name: 'Qty terjual', cls: 's', color: 'var(--brand)', vals: it.qM },
-        { name: 'Qty dibeli', cls: 'p', color: 'var(--c-blue)', vals: it.bqM }], { axis: _anAxisQty, tip: _anQty }), seg) +
+      anLineChart(labels, [{ name: 'Qty terjual', color: 'var(--brand)', vals: it.qM },
+        { name: 'Qty dibeli', color: 'var(--c-blue)', vals: it.bqM }], _anQty, _anAxisQty), seg) +
       _anCard(icoSvg('coins') + ' Harga jual vs harga pokok vs harga beli', 'Rata-rata per unit tiap bulan · jarak garis oranye ke hijau = margin',
         anLineChart(labels, [
           { name: 'Harga jual rata', color: 'var(--brand)', vals: hj },
