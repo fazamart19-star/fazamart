@@ -3624,7 +3624,8 @@ const AN_LEAD_HARI = 7;       // waktu tunggu barang datang dari pemasok
 const AN_CADANGAN_HARI = 7;   // stok pengaman
 const AN_SIKLUS_HARI = 30;    // satu kali beli ulang menutup kebutuhan ± 1 bulan
 const AN_PUNCAK_MIN = 130;    // indeks musiman minimal untuk disebut "musim laris"
-let anState = { tab: 'barang', data: null, m: null, kode: '', view: 'chart', csv: [], tahunDari: 0, tahunSampai: 0 };
+let anState = { tab: 'barang', data: null, m: null, kode: '', view: 'chart', csv: [], tahunDari: 0, tahunSampai: 0,
+  hSeri: { jual: 1, hpp: 1, beli: 1 }, hZoom: true, hBln: 'data' };
 
 const _anSum = (arr, from, to) => {
   let s = 0;
@@ -3832,10 +3833,10 @@ function _anLegend(series) {
     `<span><i style="background:${s.color}"></i>${escapeHtml(s.name)}</span>`).join('')}</div>`;
 }
 
-function _anYAxis(max, axis) {
-  const yl = [];
-  for (let i = 4; i >= 0; i--) yl.push(`<span>${axis(max * i / 4)}</span>`);
-  return `<div class="tc-y">${yl.join('')}</div>`;
+function _anYAxis(max, axis, min, lebar) {
+  const yl = [], lo = min || 0;
+  for (let i = 4; i >= 0; i--) yl.push(`<span>${axis(lo + (max - lo) * i / 4)}</span>`);
+  return `<div class="tc-y"${lebar ? ' style="min-width:58px"' : ''}>${yl.join('')}</div>`;
 }
 
 function _anXAxis(labels) {
@@ -3867,13 +3868,24 @@ function anBarChart(labels, series, opts) {
 }
 
 // Grafik garis SVG; nilai null = tidak ada data (garis terputus). series: [{name, color, vals}]
-function anLineChart(labels, series, fmt, axis) {
+// zoom = true: sumbu Y tidak mulai dari 0 melainkan dipas ke rentang nilai yang tampil
+function anLineChart(labels, series, fmt, axis, zoom) {
   const n = labels.length;
   const semua = [];
   series.forEach(s => s.vals.forEach(v => { if (v != null && isFinite(v)) semua.push(v); }));
-  if (!n || !semua.length) return '<div class="empty-state">Belum ada data harga</div>';
-  const max = niceMax(Math.max.apply(null, semua)), W = 1000, H = 200, step = W / n;
-  const X = i => (step * i + step / 2).toFixed(1), Y = v => (H - v / max * H).toFixed(1);
+  if (!n || !semua.length) return '<div class="empty-state">Belum ada data — aktifkan minimal satu garis</div>';
+  const mn = Math.min.apply(null, semua), mx = Math.max.apply(null, semua);
+  let lo = 0, max = niceMax(mx);
+  if (zoom) {
+    const rng = mx - mn > 0 ? mx - mn : (Math.abs(mx) * 0.1 || 1);
+    const a = Math.max(0, mn - rng * 0.15), b = mx + rng * 0.15;
+    let st = niceMax((b - a) / 4);
+    lo = Math.floor(a / st) * st;
+    while (lo + 4 * st < b) { st = niceMax(st * 1.01); lo = Math.floor(a / st) * st; }
+    max = lo + 4 * st;
+  }
+  const W = 1000, H = 200, step = W / n;
+  const X = i => (step * i + step / 2).toFixed(1), Y = v => (H - (v - lo) / (max - lo) * H).toFixed(1);
   const paths = series.map(s => {
     let d = '', dots = '', buka = false;
     s.vals.forEach((v, i) => {
@@ -3890,7 +3902,7 @@ function anLineChart(labels, series, fmt, axis) {
   const minW = n > 40 ? n * 9 : 0;
   return `${_anLegend(series)}
     <div class="tc-scroll"><div class="tc"${minW ? ` style="min-width:${minW}px"` : ''}>
-      ${_anYAxis(max, axis || fmtAxis)}
+      ${_anYAxis(max, axis || fmtAxis, lo, zoom)}
       <div class="tc-main">
         <div class="tc-plot an-line"><div class="tc-grid">${'<span></span>'.repeat(5)}</div>
           <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${paths}</svg>
@@ -3986,12 +3998,7 @@ function anHtmlBarang() {
     tren = _anCard(icoSvg('bars') + ' Jumlah terjual per bulan', escapeHtml(it.n) + ' · ' + escapeHtml(labels[0]) + ' → ' + escapeHtml(labels[labels.length - 1]),
       anLineChart(labels, [{ name: 'Qty terjual', color: 'var(--brand)', vals: it.qM },
         { name: 'Qty dibeli', color: 'var(--c-blue)', vals: it.bqM }], _anQty, _anAxisQty), seg) +
-      _anCard(icoSvg('coins') + ' Harga jual vs harga pokok vs harga beli', 'Rata-rata per unit tiap bulan · jarak garis oranye ke hijau = margin',
-        anLineChart(labels, [
-          { name: 'Harga jual rata', color: 'var(--brand)', vals: hj },
-          { name: 'HPP rata (FIFO)', color: '#16a34a', vals: hp },
-          { name: 'Harga beli (pembelian bulan itu)', color: 'var(--c-blue)', vals: hb }
-        ], fmtRp));
+      `<div id="anHargaBox">${anHargaCard(it)}</div>`;
   }
 
   // Musiman
@@ -4032,6 +4039,45 @@ function anHtmlBarang() {
       'Rata-rata per bulan kalender dari ' + mus.bulanData + ' bulan data · indeks 100 = bulan biasa · bulan berjalan tidak dihitung',
       _anInsight(anInsightBarang(it)) + musChart + musTabel) +
     _anCard(icoSvg('bars') + ' Peta jumlah terjual: tahun × bulan', 'Warna makin pekat = makin banyak terjual', heat);
+}
+
+// Kartu harga jual / HPP / harga beli dengan filter garis, rentang bulan, dan zoom sumbu Y.
+// Hanya kartu ini yang digambar ulang saat kontrolnya diubah (anHargaSet).
+function anHargaCard(it) {
+  const M = anState.m, S = anState.hSeri, n = M.B.length;
+  const defs = [
+    ['jual', 'Harga jual rata', 'var(--brand)', it.qM.map((q, i) => q > 0 ? it.oM[i] / q : null)],
+    ['hpp', 'HPP rata (FIFO)', '#16a34a', it.qM.map((q, i) => q > 0 ? it.hM[i] / q : null)],
+    ['beli', 'Harga beli (pembelian bulan itu)', 'var(--c-blue)', it.bqM.map((q, i) => q > 0 ? it.bnM[i] / q : null)]
+  ];
+  const b = anState.hBln;
+  let s0 = 0;
+  if (b === 'data') {
+    s0 = n;
+    defs.forEach(d => { const i = d[3].findIndex(v => v != null); if (i >= 0 && i < s0) s0 = i; });
+    if (s0 >= n) s0 = 0;
+  } else if (b !== 'all') s0 = Math.max(0, n - Number(b));
+  const series = defs.filter(d => S[d[0]]).map(d => ({ name: d[1], color: d[2], vals: d[3].slice(s0) }));
+  const axis = v => state.hideNominal ? '•••' : Math.round(v).toLocaleString('id-ID');
+  const chip = d => `<label class="an-chip"><input type="checkbox" ${S[d[0]] ? 'checked' : ''} onchange="anHargaSet('seri','${d[0]}',this.checked)">
+    <i style="background:${d[2]}"></i>${escapeHtml(d[1])}</label>`;
+  const opsi = [['data', 'Sejak ada data'], ['all', 'Semua bulan'], ['24', '24 bulan terakhir'], ['12', '12 bulan terakhir'], ['6', '6 bulan terakhir']];
+  const ctl = `<div class="an-ctl">${defs.map(chip).join('')}
+    <select onchange="anHargaSet('bln',this.value)" aria-label="Rentang bulan">${opsi.map(o =>
+      `<option value="${o[0]}"${String(b) === o[0] ? ' selected' : ''}>${o[1]}</option>`).join('')}</select>
+    <label class="an-chip"><input type="checkbox" ${anState.hZoom ? 'checked' : ''} onchange="anHargaSet('zoom',this.checked)">Zoom sumbu Y</label>
+  </div>`;
+  return _anCard(icoSvg('coins') + ' Harga jual vs harga pokok vs harga beli',
+    'Rata-rata per unit tiap bulan · jarak garis oranye ke hijau = margin · arahkan kursor ke grafik untuk melihat nilainya',
+    ctl + anLineChart(M.B.slice(s0).map(_anYm), series, fmtRp, anState.hZoom ? axis : fmtAxis, anState.hZoom));
+}
+
+function anHargaSet(k, a, b) {
+  if (k === 'seri') anState.hSeri[a] = b ? 1 : 0;
+  else if (k === 'zoom') anState.hZoom = !!a;
+  else anState.hBln = a;
+  const it = anState.m && anState.m.byKode[anState.kode], box = $('anHargaBox');
+  if (it && box) box.innerHTML = anHargaCard(it);
 }
 
 function anInsightBarang(it) {
