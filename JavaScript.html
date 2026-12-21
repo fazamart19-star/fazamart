@@ -1025,6 +1025,7 @@ function showPage(page) {
     'aset-tetap': 'Aset Tetap',
     'kas-lain': 'Pemasukan & Pengeluaran',
     'laporan-keuangan': 'Laporan Keuangan',
+    analisa: 'Analisa',
     users: 'Manajemen User',
     settings: 'Pengaturan',
     profile: 'Profil Saya'
@@ -1042,6 +1043,7 @@ function showPage(page) {
     'aset-tetap': 'Kendaraan & peralatan yang dibeli dari modal',
     'kas-lain': 'Pemasukan dan pengeluaran di luar penjualan',
     'laporan-keuangan': 'Laba rugi, neraca, dan arus kas',
+    analisa: 'Tren, musiman, dan kinerja barang',
     users: 'Kelola akun pengguna',
     settings: 'Pengaturan aplikasi',
     profile: 'Informasi akun dan keamanan'
@@ -1060,6 +1062,7 @@ function showPage(page) {
     'aset-tetap': renderAsetTetap,
     'kas-lain': renderKasLain,
     'laporan-keuangan': renderLaporanKeuangan,
+    analisa: renderAnalisa,
     users: renderUsers,
     settings: renderSettings,
     profile: renderProfile
@@ -3610,6 +3613,679 @@ async function saveJadikanAset(id) {
 function _firstDayOfMonth() {
   const d = new Date();
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-01';
+}
+
+// ===== ANALISA (Admin) =====
+// Satu panggilan getAnalisa → agregat bulanan per barang (qty, omzet, HPP, pembelian).
+// Semua turunan (tren, indeks musiman, saran beli, ABC, stok lambat) dihitung di sini.
+const AN_TABS = [['barang', 'Per Barang'], ['musiman', 'Musiman Semua Barang'], ['kinerja', 'Kinerja & Saran']];
+const AN_BLN = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+const AN_LEAD_HARI = 7;       // waktu tunggu barang datang dari pemasok
+const AN_CADANGAN_HARI = 7;   // stok pengaman
+const AN_SIKLUS_HARI = 30;    // satu kali beli ulang menutup kebutuhan ± 1 bulan
+const AN_PUNCAK_MIN = 130;    // indeks musiman minimal untuk disebut "musim laris"
+let anState = { tab: 'barang', data: null, m: null, kode: '', view: 'chart', csv: [], tahunDari: 0, tahunSampai: 0 };
+
+const _anSum = (arr, from, to) => {
+  let s = 0;
+  for (let i = from || 0, e = to == null ? arr.length : to; i < e; i++) s += arr[i];
+  return s;
+};
+const _anDay = s => Date.UTC(+s.substr(0, 4), +s.substr(5, 2) - 1, +s.substr(8, 2));
+const _anDays = (a, b) => Math.round((_anDay(b) - _anDay(a)) / 864e5);
+const _anYm = ym => AN_BLN[+ym.substring(5, 7) - 1] + ' ' + ym.substring(2, 4);
+const _anPct = (v, dg) => (v == null || !isFinite(v)) ? '—' : v.toFixed(dg == null ? 1 : dg).replace('.', ',') + '%';
+const _anQty = v => (v == null || !isFinite(v)) ? '—' : Number(v).toLocaleString('id-ID', { maximumFractionDigits: 1 });
+const _anTgl = s => s ? s.substring(8, 10) + '/' + s.substring(5, 7) + '/' + s.substring(0, 4) : '—';
+const _anRp = v => (v == null || !isFinite(v)) ? '—' : fmtRp(v);
+const _anLabel = it => it.n + ' · ' + it.k;
+const _anAxisQty = v => v >= 1e3 ? (v / 1e3).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' rb'
+  : Number(v).toLocaleString('id-ID', { maximumFractionDigits: 1 });
+
+function _anKorelasi(xs, ys) {
+  const n = xs.length;
+  if (n < 6) return null;
+  const mx = _anSum(xs) / n, my = _anSum(ys) / n;
+  let sxy = 0, sxx = 0, syy = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = xs[i] - mx, dy = ys[i] - my;
+    sxy += dx * dy; sxx += dx * dx; syy += dy * dy;
+  }
+  return sxx > 0 && syy > 0 ? sxy / Math.sqrt(sxx * syy) : null;
+}
+
+// Agregat per bulan kalender (Jan–Des) dari bulan `start` s/d sebelum `end`.
+// Indeks musiman = rata-rata bulan itu ÷ rata-rata semua bulan × 100 (100 = biasa).
+function _anMusim(src, start, end, cal) {
+  const z = () => new Array(12).fill(0);
+  const k = { q: z(), o: z(), h: z(), bq: z(), bn: z(), cnt: z() };
+  let tot = 0, m = 0;
+  if (start >= 0) {
+    for (let i = start; i < end; i++) {
+      const c = cal[i];
+      k.cnt[c]++; k.q[c] += src.qM[i]; k.o[c] += src.oM[i]; k.h[c] += src.hM[i];
+      if (src.bqM) { k.bq[c] += src.bqM[i]; k.bn[c] += src.bnM[i]; }
+      tot += src.qM[i]; m++;
+    }
+  }
+  const rata = m ? tot / m : 0;
+  const avg = k.cnt.map((c, i) => c ? k.q[i] / c : null);
+  return {
+    kal: k, avg: avg, bulanData: m,
+    idx: avg.map(a => a == null || rata <= 0 ? null : a / rata * 100),
+    hBeli: k.bq.map((q, i) => q > 0 ? k.bn[i] / q : null),
+    hJual: k.q.map((q, i) => q > 0 ? k.o[i] / q : null),
+    margin: k.o.map((o, i) => o > 0 ? (o - k.h[i]) / o * 100 : null),
+    omzAvg: k.cnt.map((c, i) => c ? k.o[i] / c : null)
+  };
+}
+
+function anModel(d) {
+  const B = d.bulan || [], n = B.length;
+  const cal = B.map(ym => +ym.substring(5, 7) - 1);
+  const pos = {};
+  B.forEach((ym, i) => { pos[ym] = i; });
+  // Bulan berjalan belum lengkap → tidak ikut pola musiman (akan tampak lebih sepi)
+  const end = n && B[n - 1] === String(d.hariIni || '').substring(0, 7) ? n - 1 : n;
+  const nol = () => new Array(n).fill(0);
+  const items = (d.barang || []).map(b => {
+    const j = (d.jual || {})[b.k] || {}, be = (d.beli || {})[b.k] || {};
+    const it = Object.assign({}, b, { qM: nol(), oM: nol(), hM: nol(), bqM: nol(), bnM: nol() });
+    B.forEach((ym, i) => {
+      const x = j[ym];
+      if (x) { it.qM[i] = x[0]; it.oM[i] = x[1]; it.hM[i] = x[2]; }
+      const y = be[ym];
+      if (y) { it.bqM[i] = y[0]; it.bnM[i] = y[1]; }
+    });
+    it.qty = _anSum(it.qM); it.omzet = _anSum(it.oM); it.hpp = _anSum(it.hM);
+    it.laba = it.omzet - it.hpp;
+    it.margin = it.omzet > 0 ? it.laba / it.omzet * 100 : null;
+    it.beliQ = _anSum(it.bqM); it.beliN = _anSum(it.bnM);
+    it.hBeli = it.beliQ > 0 ? it.beliN / it.beliQ : null;
+    let start = -1;
+    for (let i = 0; i < n; i++) if (it.qM[i] > 0 || it.bqM[i] > 0) { start = i; break; }
+    it.mus = _anMusim(it, start, end, cal);
+    return it;
+  });
+  const byKode = {};
+  items.forEach(it => { byKode[it.k] = it; });
+  const rank = items.filter(it => it.qty > 0).sort((a, b) => b.omzet - a.omzet);
+  const oM = nol(), hM = nol();
+  items.forEach(it => { for (let i = 0; i < n; i++) { oM[i] += it.oM[i]; hM[i] += it.hM[i]; } });
+  // Toko: indeks musiman berdasarkan omzet
+  const toko = { oM: oM, hM: hM, mus: _anMusim({ qM: oM, oM: oM, hM: hM }, oM.findIndex(v => v > 0), end, cal) };
+  return { B: B, n: n, cal: cal, pos: pos, end: end, items: items, byKode: byKode, rank: rank, toko: toko };
+}
+
+// Saran beli musiman satu barang: bulan puncak (indeks ≥ AN_PUNCAK_MIN), lalu bulan dengan harga
+// beli termurah 1–3 bulan sebelumnya. Tanpa data harga di bulan-bulan itu → 2 bulan sebelum puncak.
+function _anSaranBeli(it) {
+  const mus = it.mus;
+  if (mus.bulanData < 12) return null;
+  let p = -1;
+  mus.idx.forEach((v, m) => { if (v != null && v >= AN_PUNCAK_MIN && (p < 0 || v > mus.idx[p])) p = m; });
+  if (p < 0) return null;
+  const hb = mus.hBeli;
+  const ref = hb[p] != null ? hb[p] : it.hBeli;
+  let best = -1;
+  for (let k = 1; k <= 3; k++) {
+    const m = (p - k + 12) % 12;
+    if (hb[m] != null && (best < 0 || hb[m] < hb[best])) best = m;
+  }
+  const perkiraan = best < 0;
+  if (perkiraan) best = (p + 10) % 12;
+  const hargaSaran = perkiraan ? null : hb[best];
+  const qtyPuncak = mus.avg[p] || 0;
+  const selisih = (ref && hargaSaran != null) ? (ref - hargaSaran) / ref * 100 : null;
+  const hemat = (ref != null && hargaSaran != null && ref > hargaSaran) ? (ref - hargaSaran) * qtyPuncak : 0;
+  return { puncak: p, idx: mus.idx[p], bulan: best, perkiraan: perkiraan, hargaPuncak: ref, hargaSaran: hargaSaran,
+    selisih: selisih, hemat: hemat, qtyPuncak: qtyPuncak };
+}
+
+function renderAnalisa() {
+  if (!state.user || state.user.role !== 'Admin') {
+    $('pageContent').innerHTML = '<div class="card"><div class="empty-state">Menu Analisa khusus Admin</div></div>';
+    return;
+  }
+  const th = new Date().getFullYear();
+  const dari = anState.tahunDari || th - 2, sampai = anState.tahunSampai || th;
+  anState.data = null; anState.m = null; anState.csv = [];
+  const opsi = sel => {
+    let s = '';
+    for (let y = th; y >= th - 9; y--) s += `<option value="${y}"${y === sel ? ' selected' : ''}>${y}</option>`;
+    return s;
+  };
+  $('pageContent').innerHTML = `
+    <div class="filter-bar">
+      <div class="field"><label>Dari tahun</label><select id="anDari">${opsi(dari)}</select></div>
+      <div class="field"><label>Sampai tahun</label><select id="anSampai">${opsi(sampai)}</select></div>
+      <button class="btn-primary btn-sm" onclick="loadAnalisa()">Tampilkan</button>
+      <div style="flex:1"></div>
+      <button class="btn-secondary btn-sm" onclick="anExportCsv()">⬇️ CSV</button>
+    </div>
+    <div class="tab-bar" id="anTabs">${AN_TABS.map(t =>
+      `<div class="tab ${t[0] === anState.tab ? 'active' : ''}" data-tab="${t[0]}" onclick="anSetTab('${t[0]}')">${t[1]}</div>`).join('')}</div>
+    <div id="anBody"><div class="empty-state">Memuat analisa...</div></div>
+  `;
+  return loadAnalisa();
+}
+
+function loadAnalisa() {
+  let dari = Number($('anDari').value), sampai = Number($('anSampai').value);
+  if (dari > sampai) { const t = dari; dari = sampai; sampai = t; }
+  anState.tahunDari = dari; anState.tahunSampai = sampai;
+  return apiCached('getAnalisa', dari, sampai, res => {
+    if (!res || !res.success) {
+      $('anBody').innerHTML = `<div class="card"><div class="empty-state">${escapeHtml(res ? res.message : 'Gagal memuat analisa')}</div></div>`;
+      return;
+    }
+    anState.data = res.data;
+    anState.m = anModel(res.data);
+    if (!anState.kode || !anState.m.byKode[anState.kode]) anState.kode = (anState.m.rank[0] || {}).k || '';
+    anRenderTab();
+  });
+}
+
+function anSetTab(t) {
+  anState.tab = t;
+  document.querySelectorAll('#anTabs .tab').forEach(el => el.classList.toggle('active', el.dataset.tab === t));
+  anRenderTab();
+}
+
+function anRenderTab() {
+  const body = $('anBody');
+  if (!body || !anState.m) return;
+  anState.csv = [];
+  if (!anState.m.n) { body.innerHTML = '<div class="card"><div class="empty-state">Tidak ada bulan dalam rentang ini</div></div>'; return; }
+  const t = anState.tab;
+  body.innerHTML = t === 'musiman' ? anHtmlMusiman() : t === 'kinerja' ? anHtmlKinerja() : anHtmlBarang();
+}
+
+function anSetView(v) {
+  anState.view = v;
+  anRenderTab();
+}
+
+function anCariPilih(v) {
+  const M = anState.m;
+  if (!M) return;
+  const s = String(v || '').trim(), low = s.toLowerCase();
+  let it = M.items.find(x => _anLabel(x) === s) || M.byKode[s] || M.items.find(x => x.n.toLowerCase() === low);
+  if (!it && low) {
+    const cocok = M.items.filter(x => (x.n + ' ' + x.k).toLowerCase().indexOf(low) !== -1);
+    if (cocok.length) it = cocok.sort((a, b) => b.omzet - a.omzet)[0];
+  }
+  if (!it) { showToast('Barang tidak ditemukan', 'warning'); return; }
+  anState.kode = it.k;
+  anRenderTab();
+}
+
+function anBukaBarang(k) {
+  anState.kode = k;
+  anSetTab('barang');
+  const el = $('anTabs');
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function _anLegend(series) {
+  return `<div class="tc-legend">${series.map(s =>
+    `<span><i style="background:${s.color}"></i>${escapeHtml(s.name)}</span>`).join('')}</div>`;
+}
+
+function _anYAxis(max, axis) {
+  const yl = [];
+  for (let i = 4; i >= 0; i--) yl.push(`<span>${axis(max * i / 4)}</span>`);
+  return `<div class="tc-y">${yl.join('')}</div>`;
+}
+
+function _anXAxis(labels) {
+  const every = Math.ceil(labels.length / 16);
+  return `<div class="tc-x">${labels.map((l, i) => `<span>${i % every === 0 ? escapeHtml(l) : ''}</span>`).join('')}</div>`;
+}
+
+// Grafik batang (pola renderTrendChart). series: [{name, cls, color, vals}]; opts: {axis, tip, dim(i)}
+function anBarChart(labels, series, opts) {
+  opts = opts || {};
+  const n = labels.length;
+  if (!n) return '<div class="empty-state">Belum ada data</div>';
+  const axis = opts.axis || fmtAxis, tip = opts.tip || axis;
+  const max = niceMax(Math.max.apply(null, series.map(s => Math.max.apply(null, s.vals.map(v => v || 0))).concat([0])));
+  const cols = labels.map((l, i) => {
+    const t = l + ': ' + series.map(s => s.name + ' ' + tip(s.vals[i] || 0)).join(', ');
+    return `<div class="tc-col" title="${escapeHtml(t)}">${series.map(s =>
+      `<div class="tc-bar ${s.cls}${opts.dim && opts.dim(i) ? ' dim' : ''}" style="height:${Math.max(0, (s.vals[i] || 0) / max * 100)}%"></div>`).join('')}</div>`;
+  }).join('');
+  const minW = n > 40 ? n * 9 : 0;
+  return `${_anLegend(series)}
+    <div class="tc-scroll"><div class="tc"${minW ? ` style="min-width:${minW}px"` : ''}>
+      ${_anYAxis(max, axis)}
+      <div class="tc-main">
+        <div class="tc-plot"><div class="tc-grid">${'<span></span>'.repeat(5)}</div>${cols}</div>
+        ${_anXAxis(labels)}
+      </div>
+    </div></div>`;
+}
+
+// Grafik garis SVG; nilai null = tidak ada data (garis terputus). series: [{name, color, vals}]
+function anLineChart(labels, series, fmt) {
+  const n = labels.length;
+  const semua = [];
+  series.forEach(s => s.vals.forEach(v => { if (v != null && isFinite(v)) semua.push(v); }));
+  if (!n || !semua.length) return '<div class="empty-state">Belum ada data harga</div>';
+  const max = niceMax(Math.max.apply(null, semua)), W = 1000, H = 200, step = W / n;
+  const X = i => (step * i + step / 2).toFixed(1), Y = v => (H - v / max * H).toFixed(1);
+  const paths = series.map(s => {
+    let d = '', dots = '', buka = false;
+    s.vals.forEach((v, i) => {
+      if (v == null || !isFinite(v)) { buka = false; return; }
+      d += (buka ? 'L' : 'M') + X(i) + ' ' + Y(v) + ' ';
+      dots += 'M' + X(i) + ' ' + Y(v) + ' l0 0 ';
+      buka = true;
+    });
+    return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+      <path d="${dots}" fill="none" stroke="${s.color}" stroke-width="6" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
+  }).join('');
+  const hover = labels.map((l, i) => `<div title="${escapeHtml(l + ': ' + series.map(s =>
+    s.name + ' ' + (s.vals[i] == null ? '—' : fmt(s.vals[i]))).join(', '))}"></div>`).join('');
+  const minW = n > 40 ? n * 9 : 0;
+  return `${_anLegend(series)}
+    <div class="tc-scroll"><div class="tc"${minW ? ` style="min-width:${minW}px"` : ''}>
+      ${_anYAxis(max, fmtAxis)}
+      <div class="tc-main">
+        <div class="tc-plot an-line"><div class="tc-grid">${'<span></span>'.repeat(5)}</div>
+          <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${paths}</svg>
+          <div class="an-hover">${hover}</div></div>
+        ${_anXAxis(labels)}
+      </div>
+    </div></div>`;
+}
+
+// Tabel + daftarkan ke ekspor CSV. cols: label, awali '#' untuk kolom angka. rows: [{h: [html], r: [mentah]}]
+function _anTabel(judul, sub, cols, rows, opts) {
+  opts = opts || {};
+  anState.csv.push({ judul: judul, cols: cols.map(c => c.replace(/^#/, '')), rows: rows.map(x => x.r) });
+  const th = cols.map(c => c[0] === '#' ? `<th class="num">${escapeHtml(c.slice(1))}</th>` : `<th>${escapeHtml(c)}</th>`).join('');
+  const body = rows.length ? rows.map(x => `<tr${x.cls ? ` class="${x.cls}"` : ''}>${x.h.map((v, i) =>
+    `<td${cols[i][0] === '#' ? ' class="num"' : ''}>${v}</td>`).join('')}</tr>`).join('')
+    : `<tr><td colspan="${cols.length}"><div class="empty-state" style="padding:20px">${opts.kosong || 'Tidak ada data'}</div></td></tr>`;
+  return `<div class="dash-card">
+    <div class="dash-card-head"><div>
+      <div class="dash-title">${escapeHtml(judul)}</div>
+      ${sub ? `<div class="dash-sub">${sub}</div>` : ''}
+    </div></div>
+    <div class="dt-wrap an-scroll"><table class="dt"><thead><tr>${th}</tr></thead><tbody>${body}</tbody></table></div>
+  </div>`;
+}
+
+function _anCard(judul, sub, isi, kanan) {
+  return `<div class="dash-card">
+    <div class="dash-card-head"><div>
+      <div class="dash-title">${judul}</div>
+      ${sub ? `<div class="dash-sub">${sub}</div>` : ''}
+    </div>${kanan || ''}</div>
+    ${isi}
+  </div>`;
+}
+
+function _anInsight(list) {
+  return list.length ? `<ul class="an-insight">${list.map(s => `<li>${s}</li>`).join('')}</ul>` : '';
+}
+
+function _anIdxBadge(v) {
+  if (v == null) return '<span class="text-muted">—</span>';
+  const cls = v >= AN_PUNCAK_MIN ? 'brand' : v >= 110 ? 'warning' : v <= 80 ? 'neutral' : 'info';
+  return `<span class="badge ${cls}">${Math.round(v)}</span>`;
+}
+
+// ---- Tab 1: Per Barang ----
+function anHtmlBarang() {
+  const M = anState.m, it = M.byKode[anState.kode];
+  const daftar = M.rank.concat(M.items.filter(x => !(x.qty > 0)));
+  const pilih = `<div class="filter-bar"><div class="field" style="flex:1;min-width:240px">
+      <label>Barang (urut omzet terbesar)</label>
+      <input id="anCari" list="anList" value="${it ? escapeHtml(_anLabel(it)) : ''}" placeholder="Ketik nama / kode barang…"
+        autocomplete="off" onchange="anCariPilih(this.value)" onfocus="this.select()"></div></div>
+    <datalist id="anList">${daftar.map(x => `<option value="${escapeHtml(_anLabel(x))}"></option>`).join('')}</datalist>`;
+  if (!it) return pilih + '<div class="card"><div class="empty-state">Belum ada barang dengan penjualan pada rentang ini</div></div>';
+
+  const mus = it.mus, labels = M.B.map(_anYm);
+  const sat = it.sat ? ' ' + escapeHtml(it.sat) : '';
+  const hjRata = it.qty > 0 ? it.omzet / it.qty : null, hppRata = it.qty > 0 ? it.hpp / it.qty : null;
+  const kpi = `<div class="kpi-grid sm">
+    ${kpiSmall('blue', 'box', 'Qty Terjual', _anQty(it.qty) + sat)}
+    ${kpiSmall('green', 'cash', 'Omzet', fmtRp(it.omzet))}
+    ${kpiSmall('purple', 'coins', 'Laba Kotor · Margin ' + _anPct(it.margin), fmtRp(it.laba))}
+    ${kpiSmall('amber', 'wallet', 'Harga Jual Rata-rata', _anRp(hjRata))}
+    ${kpiSmall('pink', 'doc', 'HPP Rata-rata (FIFO)', _anRp(hppRata))}
+    ${kpiSmall('sky', 'plus', 'Harga Beli Rata-rata', _anRp(it.hBeli))}
+    ${kpiSmall('blue', 'store', 'Stok Sekarang', _anQty(it.stok) + sat)}
+  </div>`;
+
+  const hj = it.qM.map((q, i) => q > 0 ? it.oM[i] / q : null);
+  const hp = it.qM.map((q, i) => q > 0 ? it.hM[i] / q : null);
+  const hb = it.bqM.map((q, i) => q > 0 ? it.bnM[i] / q : null);
+  const seg = `<div class="seg sm">
+      <button class="seg-btn ${anState.view === 'chart' ? 'active' : ''}" onclick="anSetView('chart')">Grafik</button>
+      <button class="seg-btn ${anState.view === 'table' ? 'active' : ''}" onclick="anSetView('table')">Tabel</button>
+    </div>`;
+  const trenRows = M.B.map((ym, i) => {
+    const l = it.oM[i] - it.hM[i], mg = it.oM[i] > 0 ? l / it.oM[i] * 100 : null;
+    return {
+      h: [escapeHtml(_anYm(ym)), _anQty(it.qM[i]), fmtRp(it.oM[i]), fmtRp(l), _anPct(mg), _anRp(hj[i]), _anRp(hp[i]), _anQty(it.bqM[i]), _anRp(hb[i])],
+      r: [ym, it.qM[i], it.oM[i], l, mg, hj[i], hp[i], it.bqM[i], hb[i]]
+    };
+  });
+  let tren;
+  if (anState.view === 'table') {
+    tren = _anTabel('Tren bulanan · ' + it.n, 'Omzet = subtotal baris sebelum diskon nota',
+      ['Bulan', '#Qty', '#Omzet', '#Laba Kotor', '#Margin', '#Harga Jual Rata', '#HPP Rata', '#Qty Beli', '#Harga Beli Rata'], trenRows);
+  } else {
+    anState.csv.push({ judul: 'Tren bulanan · ' + it.n,
+      cols: ['Bulan', 'Qty', 'Omzet', 'Laba Kotor', 'Margin', 'Harga Jual Rata', 'HPP Rata', 'Qty Beli', 'Harga Beli Rata'],
+      rows: trenRows.map(x => x.r) });
+    tren = _anCard(icoSvg('bars') + ' Jumlah terjual per bulan', escapeHtml(it.n) + ' · ' + escapeHtml(labels[0]) + ' → ' + escapeHtml(labels[labels.length - 1]),
+      anBarChart(labels, [{ name: 'Qty terjual', cls: 's', color: 'var(--brand)', vals: it.qM },
+        { name: 'Qty dibeli', cls: 'p', color: 'var(--c-blue)', vals: it.bqM }], { axis: _anAxisQty, tip: _anQty }), seg) +
+      _anCard(icoSvg('coins') + ' Harga jual vs harga pokok vs harga beli', 'Rata-rata per unit tiap bulan · jarak garis oranye ke hijau = margin',
+        anLineChart(labels, [
+          { name: 'Harga jual rata', color: 'var(--brand)', vals: hj },
+          { name: 'HPP rata (FIFO)', color: '#16a34a', vals: hp },
+          { name: 'Harga beli (pembelian bulan itu)', color: 'var(--c-blue)', vals: hb }
+        ], fmtRp));
+  }
+
+  // Musiman
+  const urut = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].filter(m => mus.idx[m] != null).sort((a, b) => mus.idx[b] - mus.idx[a]);
+  const top3 = urut.slice(0, 3).filter(m => mus.idx[m] > 100);
+  const musChart = anBarChart(AN_BLN, [{ name: 'Rata-rata qty per bulan', cls: 's', color: 'var(--brand)', vals: mus.avg.map(v => v || 0) }],
+    { axis: _anAxisQty, tip: _anQty, dim: i => top3.indexOf(i) < 0 });
+  const sel = (m, v) => `<td class="num${top3.indexOf(m) >= 0 ? ' an-top' : ''}">${v}</td>`;
+  const musTabel = `<div class="dt-wrap"><table class="dt an-kal"><thead><tr><th></th>${AN_BLN.map(b => `<th class="num">${b}</th>`).join('')}</tr></thead><tbody>
+    <tr><td>Rata qty</td>${AN_BLN.map((b, m) => sel(m, _anQty(mus.avg[m]))).join('')}</tr>
+    <tr><td>Indeks musim</td>${AN_BLN.map((b, m) => sel(m, _anIdxBadge(mus.idx[m]))).join('')}</tr>
+    <tr><td>Harga jual rata</td>${AN_BLN.map((b, m) => sel(m, mus.hJual[m] == null ? '—' : fmtAxis(mus.hJual[m]))).join('')}</tr>
+    <tr><td>Harga beli rata</td>${AN_BLN.map((b, m) => sel(m, mus.hBeli[m] == null ? '—' : fmtAxis(mus.hBeli[m]))).join('')}</tr>
+    <tr><td>Margin</td>${AN_BLN.map((b, m) => sel(m, _anPct(mus.margin[m], 0))).join('')}</tr>
+  </tbody></table></div>`;
+
+  // Heatmap tahun × bulan
+  const tahun = [];
+  M.B.forEach(ym => { const y = ym.substring(0, 4); if (tahun.indexOf(y) < 0) tahun.push(y); });
+  const maxQ = Math.max.apply(null, it.qM.concat([0]));
+  const heat = `<div class="dt-wrap"><table class="dt an-kal"><thead><tr><th>Tahun</th>${AN_BLN.map(b => `<th class="num">${b}</th>`).join('')}<th class="num">Total</th></tr></thead><tbody>
+    ${tahun.map(y => {
+      let tot = 0;
+      const cells = AN_BLN.map((b, m) => {
+        const i = M.pos[y + '-' + String(m + 1).padStart(2, '0')];
+        if (i == null) return '<td class="an-heat na"></td>';
+        const v = it.qM[i];
+        tot += v;
+        const a = v > 0 && maxQ > 0 ? 0.12 + 0.88 * v / maxQ : 0;
+        return `<td class="an-heat${a > 0.55 ? ' dark' : ''}" style="--a:${a.toFixed(2)}" title="${AN_BLN[m]} ${y}: ${_anQty(v)}">${v ? _anQty(v) : ''}</td>`;
+      }).join('');
+      return `<tr><td class="fw-600">${y}</td>${cells}<td class="num fw-600">${_anQty(tot)}</td></tr>`;
+    }).join('')}
+  </tbody></table></div>`;
+
+  return pilih + kpi + tren +
+    _anCard(icoSvg('trophy') + ' Pola musiman (seasonality)',
+      'Rata-rata per bulan kalender dari ' + mus.bulanData + ' bulan data · indeks 100 = bulan biasa · bulan berjalan tidak dihitung',
+      _anInsight(anInsightBarang(it)) + musChart + musTabel) +
+    _anCard(icoSvg('bars') + ' Peta jumlah terjual: tahun × bulan', 'Warna makin pekat = makin banyak terjual', heat);
+}
+
+function anInsightBarang(it) {
+  const mus = it.mus, out = [];
+  if (mus.bulanData < 12) {
+    out.push(`Data baru ${mus.bulanData} bulan — pola musiman belum bisa dipercaya. Butuh minimal 12 bulan, idealnya 2–3 tahun.`);
+  } else if (mus.bulanData < 24) {
+    out.push(`Data ${mus.bulanData} bulan (± 1 tahun): pola bisa kebetulan. Pastikan berulang di tahun berikutnya sebelum stok besar.`);
+  }
+  const urut = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].filter(m => mus.idx[m] != null).sort((a, b) => mus.idx[b] - mus.idx[a]);
+  const puncak = urut.filter(m => mus.idx[m] >= 120).slice(0, 3);
+  const sepi = urut.slice().reverse().filter(m => mus.idx[m] <= 80).slice(0, 3);
+  if (puncak.length) out.push(`<b>Bulan terlaris:</b> ${puncak.map(m => AN_BLN[m] + ' (indeks ' + Math.round(mus.idx[m]) + ')').join(', ')}.`);
+  else if (urut.length) out.push('Penjualan relatif merata sepanjang tahun (tidak ada bulan dengan indeks ≥ 120).');
+  if (sepi.length) out.push(`<b>Bulan sepi:</b> ${sepi.map(m => AN_BLN[m] + ' (' + Math.round(mus.idx[m]) + ')').join(', ')} — jaga stok tipis.`);
+  const ada = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].filter(m => mus.hBeli[m] != null);
+  if (ada.length >= 2) {
+    const mn = ada.reduce((a, b) => mus.hBeli[b] < mus.hBeli[a] ? b : a);
+    const mx = ada.reduce((a, b) => mus.hBeli[b] > mus.hBeli[a] ? b : a);
+    const sel = mus.hBeli[mn] > 0 ? (mus.hBeli[mx] - mus.hBeli[mn]) / mus.hBeli[mn] * 100 : 0;
+    out.push(`<b>Harga beli</b> termurah di ${AN_BLN[mn]} (${fmtRp(mus.hBeli[mn])}), termahal di ${AN_BLN[mx]} (${fmtRp(mus.hBeli[mx])}) — selisih ${_anPct(sel)}.`);
+  }
+  const s = _anSaranBeli(it);
+  if (s) {
+    out.push(`<b>Saran:</b> stok untuk puncak ${AN_BLN[s.puncak]} dibeli di ${AN_BLN[s.bulan]}` +
+      (s.perkiraan ? ' (perkiraan — belum ada data harga beli 1–3 bulan sebelum puncak)' : ' (' + fmtRp(s.hargaSaran) + '/unit)') +
+      `, sekitar ${_anQty(s.qtyPuncak)}${it.sat ? ' ' + escapeHtml(it.sat) : ''}` +
+      (s.hemat > 0 ? `, potensi hemat ± ${fmtRp(s.hemat)} dibanding beli di bulan puncak.` : '.'));
+  }
+  // Korelasi pada bulan-bulan yang ada penjualan
+  const qs = [], ps = [], qb = [], pb = [];
+  for (let i = 0; i < it.qM.length; i++) {
+    if (it.qM[i] > 0) { qs.push(it.qM[i]); ps.push(it.oM[i] / it.qM[i]); }
+    if (it.bqM[i] > 0) { qb.push(it.qM[i]); pb.push(it.bnM[i] / it.bqM[i]); }
+  }
+  const rJ = _anKorelasi(ps, qs), rB = _anKorelasi(pb, qb);
+  const r = v => 'r = ' + v.toFixed(2).replace('.', ',');
+  if (rJ != null) {
+    out.push(rJ <= -0.5 ? `Qty cenderung <b>turun saat harga jual naik</b> (${r(rJ)}) — barang ini sensitif harga, hati-hati menaikkan harga.`
+      : rJ <= -0.2 ? `Qty agak turun saat harga jual naik (${r(rJ)}) — cukup sensitif harga.`
+      : rJ < 0.2 ? `Harga jual tidak banyak memengaruhi jumlah terjual (${r(rJ)}).`
+      : `Qty naik bersamaan dengan harga jual (${r(rJ)}) — permintaan musiman lebih kuat daripada pengaruh harga.`);
+  }
+  if (rB != null) {
+    out.push(rB >= 0.3 ? `Harga beli <b>ikut naik saat barang laris</b> (${r(rB)}) — pemasok menaikkan harga di musim ramai; beli lebih awal.`
+      : rB <= -0.3 ? `Harga beli justru lebih murah saat barang laris (${r(rB)}) — mungkin pasokan sedang melimpah; tidak perlu stok jauh hari.`
+      : `Harga beli tidak jelas terkait dengan musim laris (${r(rB)}).`);
+  }
+  if (rJ == null && rB == null) out.push('Korelasi harga belum dihitung: butuh minimal 6 bulan berdata.');
+  return out;
+}
+
+// ---- Tab 2: Musiman semua barang ----
+function anHtmlMusiman() {
+  const M = anState.m, T = M.toko, labels = M.B.map(_anYm);
+  const laba = T.oM.map((o, i) => o - T.hM[i]);
+  anState.csv.push({ judul: 'Omzet & laba kotor per bulan (semua barang)', cols: ['Bulan', 'Omzet', 'HPP', 'Laba Kotor', 'Margin'],
+    rows: M.B.map((ym, i) => [ym, T.oM[i], T.hM[i], laba[i], T.oM[i] > 0 ? laba[i] / T.oM[i] * 100 : null]) });
+  const chart = _anCard(icoSvg('bars') + ' Omzet & laba kotor per bulan', 'Semua barang · ' + escapeHtml(labels[0]) + ' → ' + escapeHtml(labels[labels.length - 1]),
+    anBarChart(labels, [{ name: 'Omzet', cls: 's', color: 'var(--brand)', vals: T.oM },
+      { name: 'Laba kotor', cls: 'l', color: '#16a34a', vals: laba }]));
+
+  const tm = T.mus, ins = [];
+  const urutT = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].filter(m => tm.idx[m] != null).sort((a, b) => tm.idx[b] - tm.idx[a]);
+  if (tm.bulanData < 12) ins.push(`Data toko baru ${tm.bulanData} bulan — pola musiman belum lengkap.`);
+  const ramai = urutT.filter(m => tm.idx[m] >= 115).slice(0, 3), sepi = urutT.slice().reverse().filter(m => tm.idx[m] <= 85).slice(0, 3);
+  if (ramai.length) ins.push(`<b>Bulan ramai toko:</b> ${ramai.map(m => AN_BLN[m] + ' (' + Math.round(tm.idx[m]) + ')').join(', ')}.`);
+  if (sepi.length) ins.push(`<b>Bulan sepi toko:</b> ${sepi.map(m => AN_BLN[m] + ' (' + Math.round(tm.idx[m]) + ')').join(', ')} — waktu yang baik untuk negosiasi harga dengan pemasok & beli stok musim berikutnya.`);
+
+  const csvTop = [];
+  const grid = AN_BLN.map((b, m) => {
+    const top = M.items.filter(it => it.mus.avg[m] > 0).sort((x, y) => y.mus.avg[m] - x.mus.avg[m]).slice(0, 5);
+    const rows = top.map((it, r) => {
+      const idxB = it.mus.hBeli[m] != null && it.hBeli ? it.mus.hBeli[m] / it.hBeli * 100 : null;
+      csvTop.push([b, r + 1, it.k, it.n, it.mus.avg[m], it.mus.idx[m], it.mus.margin[m], it.mus.hJual[m], it.mus.hBeli[m], idxB]);
+      const beli = idxB == null ? '' : `<span class="badge ${idxB < 97 ? 'success' : idxB > 103 ? 'danger' : 'neutral'}" title="Harga beli bulan ini dibanding rata-rata barang ini">Beli ${Math.round(idxB)}</span>`;
+      return `<div class="an-mrow">
+        <div class="an-mname"><span class="an-rank">${r + 1}</span><a class="an-link" data-k="${escapeHtml(it.k)}" onclick="anBukaBarang(this.dataset.k)">${escapeHtml(it.n)}</a></div>
+        <div class="an-mmeta"><span>${_anQty(it.mus.avg[m])}${it.sat ? ' ' + escapeHtml(it.sat) : ''}/th</span>
+          <span title="Indeks musim">${_anIdxBadge(it.mus.idx[m])}</span>
+          <span title="Margin bulan ini">${_anPct(it.mus.margin[m], 0)}</span>${beli}</div>
+      </div>`;
+    }).join('');
+    return `<div class="an-month">
+      <div class="an-month-head"><b>${b}</b><span>Toko ${_anIdxBadge(tm.idx[m])}</span></div>
+      <div class="text-xs text-muted" style="margin-bottom:6px">Omzet rata ${tm.omzAvg[m] == null ? '—' : fmtRp(tm.omzAvg[m])}</div>
+      ${rows || '<div class="text-muted text-xs">Belum ada data</div>'}
+    </div>`;
+  }).join('');
+  anState.csv.push({ judul: 'Top 5 barang per bulan kalender', cols: ['Bulan', 'Peringkat', 'Kode', 'Barang', 'Rata Qty/Tahun', 'Indeks Musim', 'Margin', 'Harga Jual Rata', 'Harga Beli Rata', 'Indeks Harga Beli'], rows: csvTop });
+
+  const rencana = M.items.map(it => ({ it: it, s: _anSaranBeli(it) })).filter(x => x.s)
+    .sort((a, b) => (b.s.hemat - a.s.hemat) || (b.s.qtyPuncak * (b.s.hargaPuncak || 0) - a.s.qtyPuncak * (a.s.hargaPuncak || 0)));
+  const tabel = _anTabel('Rencana stok musiman',
+    `Barang dengan bulan puncak (indeks ≥ ${AN_PUNCAK_MIN}) dan bulan beli termurah 1–3 bulan sebelumnya. Butuh ≥ 12 bulan data.`,
+    ['Barang', 'Bulan Puncak', '#Indeks', '#Rata Qty Puncak', '#Harga Beli Puncak', 'Beli di', '#Harga Beli Saat Itu', '#Lebih Murah', '#Potensi Hemat', '#Stok Sekarang'],
+    rencana.map(x => {
+      const it = x.it, s = x.s;
+      return {
+        h: [`<a class="an-link" data-k="${escapeHtml(it.k)}" onclick="anBukaBarang(this.dataset.k)">${escapeHtml(it.n)}</a>`,
+          AN_BLN[s.puncak], _anIdxBadge(s.idx), _anQty(s.qtyPuncak), _anRp(s.hargaPuncak),
+          AN_BLN[s.bulan] + (s.perkiraan ? ' <span class="text-muted text-xs">(perkiraan)</span>' : ''),
+          _anRp(s.hargaSaran), _anPct(s.selisih), s.hemat > 0 ? fmtRp(s.hemat) : '—', _anQty(it.stok)],
+        r: [it.n, AN_BLN[s.puncak], s.idx, s.qtyPuncak, s.hargaPuncak, AN_BLN[s.bulan] + (s.perkiraan ? ' (perkiraan)' : ''),
+          s.hargaSaran, s.selisih, s.hemat, it.stok]
+      };
+    }), { kosong: 'Belum ada barang dengan pola musim kuat (atau data belum 12 bulan)' });
+
+  return chart +
+    _anCard(icoSvg('trophy') + ' Barang terlaris tiap bulan',
+      'Rata-rata qty per tahun di bulan itu · <span class="badge brand">indeks</span> = seberapa laris dibanding bulan biasa barang itu · % = margin · <span class="badge success">Beli</span> &lt; 100 = harga beli lebih murah dari rata-ratanya. Klik nama untuk detail.',
+      _anInsight(ins) + `<div class="an-grid">${grid}</div>`) +
+    tabel;
+}
+
+// ---- Tab 3: Kinerja & saran ----
+function anHtmlKinerja() {
+  const M = anState.m, d = anState.data, n = M.n;
+  const w0 = Math.max(0, n - 12), wm = n - w0, i3 = Math.max(0, n - 3);
+  const last = M.B[n - 1], ymIni = String(d.hariIni).substring(0, 7);
+  const akhir = last === ymIni ? d.hariIni
+    : last + '-' + String(new Date(+last.substr(0, 4), +last.substr(5, 2), 0).getDate()).padStart(2, '0');
+  const hari3 = Math.max(1, _anDays(M.B[i3] + '-01', akhir) + 1);
+  const bulanDepan = (+akhir.substring(5, 7)) % 12;  // indeks 0–11 bulan setelah akhir data
+  const tahunan = 12 / wm;
+
+  const rows = M.items.map(it => {
+    const q12 = _anSum(it.qM, w0), o12 = _anSum(it.oM, w0), h12 = _anSum(it.hM, w0), l12 = o12 - h12;
+    const harian = _anSum(it.qM, i3) / hari3;
+    const idx = it.mus.bulanData >= 12 ? it.mus.idx[bulanDepan] : null;
+    const f = idx == null ? 1 : Math.min(2, Math.max(0.5, idx / 100));
+    const rop = harian * f * (AN_LEAD_HARI + AN_CADANGAN_HARI);
+    const ref = it.jualTerakhir || it.lotTertua;
+    return {
+      it: it, q12: q12, o12: o12, h12: h12, l12: l12, margin: o12 > 0 ? l12 / o12 * 100 : null, harian: harian, f: f, rop: rop,
+      hariStok: harian > 0 ? it.stok / harian : (it.stok > 0 ? Infinity : 0),
+      putar: it.nilaiStok > 0 ? h12 * tahunan / it.nilaiStok : null,
+      gmroi: it.nilaiStok > 0 ? l12 * tahunan / it.nilaiStok : null,
+      beli: harian > 0 && it.stok <= rop ? Math.max(1, Math.ceil(harian * f * (AN_SIKLUS_HARI + AN_CADANGAN_HARI) - it.stok)) : 0,
+      tanpaJual: ref ? _anDays(ref, d.hariIni) : null,
+      umurLot: it.lotTertua ? _anDays(it.lotTertua, d.hariIni) : null,
+      kelas: '', kum: null
+    };
+  });
+
+  // ABC berdasarkan laba kotor 12 bulan
+  const laku = rows.filter(r => r.q12 > 0).sort((a, b) => b.l12 - a.l12);
+  const totL = laku.reduce((s, r) => s + Math.max(0, r.l12), 0);
+  let cum = 0;
+  laku.forEach(r => {
+    const sebelum = totL > 0 ? cum / totL * 100 : 100;
+    r.kelas = r.l12 <= 0 ? 'C' : sebelum < 80 ? 'A' : sebelum < 95 ? 'B' : 'C';
+    cum += Math.max(0, r.l12);
+    r.kum = totL > 0 ? cum / totL * 100 : null;
+  });
+  const kelasHtml = k => k ? `<span class="an-kelas k-${k}">${k}</span>` : '<span class="text-muted">—</span>';
+  const ringkas = { A: { n: 0, l: 0 }, B: { n: 0, l: 0 }, C: { n: 0, l: 0 } };
+  laku.forEach(r => { ringkas[r.kelas].n++; ringkas[r.kelas].l += Math.max(0, r.l12); });
+  const pctL = k => totL > 0 ? ringkas[k].l / totL * 100 : null;
+
+  const lambat = rows.filter(r => r.it.stok > 0 && ((r.tanpaJual != null && r.tanpaJual >= 60) || r.hariStok > 120))
+    .map(r => Object.assign(r, { mati: !r.it.jualTerakhir || r.tanpaJual >= 90 }))
+    .sort((a, b) => b.it.nilaiStok - a.it.nilaiStok);
+  const nilaiLambat = lambat.reduce((s, r) => s + r.it.nilaiStok, 0);
+  const nilaiStok = rows.reduce((s, r) => s + r.it.nilaiStok, 0);
+  const h12Tot = rows.reduce((s, r) => s + r.h12, 0), l12Tot = rows.reduce((s, r) => s + r.l12, 0);
+  const putarToko = nilaiStok > 0 ? h12Tot * tahunan / nilaiStok : null;
+  const gmroiToko = nilaiStok > 0 ? l12Tot * tahunan / nilaiStok : null;
+  const urutKelas = { A: 0, B: 1, C: 2, '': 3 };
+  const perluBeli = rows.filter(r => r.beli > 0)
+    .sort((a, b) => (urutKelas[a.kelas] - urutKelas[b.kelas]) || (a.hariStok - b.hariStok));
+  const marginRendah = laku.filter(r => (r.kelas === 'A' || r.kelas === 'B') && r.margin != null && r.margin < 10);
+
+  const x2 = v => v == null || !isFinite(v) ? '—' : v.toLocaleString('id-ID', { maximumFractionDigits: 1 }) + '×';
+  const hari = v => v == null ? '—' : !isFinite(v) ? '∞' : Math.round(v).toLocaleString('id-ID');
+  const link = it => `<a class="an-link" data-k="${escapeHtml(it.k)}" onclick="anBukaBarang(this.dataset.k)">${escapeHtml(it.n)}</a>`;
+  const periode = _anYm(M.B[w0]) + ' → ' + _anYm(last);
+  const catatan = last !== ymIni
+    ? `<div class="an-note">Rentang tidak sampai bulan ini: penjualan dihitung ${escapeHtml(periode)}, sedangkan stok memakai kondisi sekarang.</div>` : '';
+
+  const kpi = `<div class="kpi-grid sm">
+    ${kpiSmall('purple', 'trophy', `Kelas A · ${_anPct(pctL('A'), 0)} laba`, `${ringkas.A.n} dari ${laku.length} barang`)}
+    ${kpiSmall('blue', 'box', 'Perputaran Stok / Tahun', x2(putarToko) + (putarToko ? ' · ±' + Math.round(365 / putarToko) + ' hari' : ''))}
+    ${kpiSmall('green', 'coins', 'GMROI (laba per Rp1 stok / th)', gmroiToko == null ? '—' : (state.hideNominal ? '••' : 'Rp ' + gmroiToko.toLocaleString('id-ID', { maximumFractionDigits: 2 })))}
+    ${kpiSmall('pink', 'warn', `Stok Lambat/Mati · ${lambat.length} barang`, fmtRp(nilaiLambat))}
+    ${kpiSmall('amber', 'wallet', 'Perlu Dibeli Ulang', perluBeli.length + ' barang')}
+  </div>`;
+
+  const abcRingkas = `<div class="an-abc">${['A', 'B', 'C'].map(k => `<div class="an-abc-item">
+      ${kelasHtml(k)}<div><b>${ringkas[k].n} barang</b><div class="text-xs text-muted">${_anPct(pctL(k), 0)} laba kotor · ${fmtRp(ringkas[k].l)}</div></div>
+    </div>`).join('')}</div>
+    <ul class="an-insight">
+      <li><b>A</b> = sedikit barang yang menyumbang ± 80% laba: jangan sampai kosong, taruh di tempat paling terlihat, cek stoknya tiap hari.</li>
+      <li><b>B</b> = pendukung: cek mingguan. <b>C</b> = banyak barang, laba kecil: stok tipis, kandidat dikurangi bila juga lambat laku.</li>
+    </ul>`;
+
+  return catatan + kpi +
+    _anCard(icoSvg('trophy') + ' Klasifikasi ABC (Pareto)', 'Berdasarkan laba kotor ' + escapeHtml(periode), abcRingkas) +
+    _anTabel('Saran beli ulang',
+      `Titik pesan = terjual/hari (rata ${hari3} hari terakhir) × faktor musim bulan depan × ${AN_LEAD_HARI + AN_CADANGAN_HARI} hari (waktu tunggu ${AN_LEAD_HARI} + cadangan ${AN_CADANGAN_HARI}). Saran beli menutup ± ${AN_SIKLUS_HARI} hari + cadangan.`,
+      ['Barang', 'Kelas', '#Stok', '#Terjual/Hari', '#Sisa Hari', '#Faktor Musim', '#Titik Pesan', '#Saran Beli', '#Perkiraan Biaya'],
+      perluBeli.map(r => {
+        const hrg = r.it.hBeli != null ? r.it.hBeli : (r.q12 > 0 ? r.h12 / r.q12 : null);
+        return {
+          cls: r.hariStok < AN_LEAD_HARI ? 'an-urgent' : '',
+          h: [link(r.it), kelasHtml(r.kelas), _anQty(r.it.stok), _anQty(r.harian), hari(r.hariStok), x2(r.f), _anQty(r.rop),
+            '<b>' + _anQty(r.beli) + (r.it.sat ? ' ' + escapeHtml(r.it.sat) : '') + '</b>', _anRp(hrg == null ? null : hrg * r.beli)],
+          r: [r.it.n, r.kelas, r.it.stok, r.harian, isFinite(r.hariStok) ? r.hariStok : '', r.f, r.rop, r.beli, hrg == null ? '' : hrg * r.beli]
+        };
+      }), { kosong: 'Semua stok masih cukup' }) +
+    _anTabel('Barang lambat / mati',
+      'Stok masih ada tetapi tidak terjual ≥ 60 hari (mati: ≥ 90 hari / belum pernah terjual) atau stok cukup untuk > 120 hari. Uang yang tertahan di sini bisa diputar ke barang kelas A.',
+      ['Barang', 'Status', '#Stok', '#Nilai Stok', 'Terakhir Terjual', '#Hari Tanpa Jual', '#Umur Lot Tertua', '#Sisa Hari', 'Saran'],
+      lambat.map(r => ({
+        h: [link(r.it), `<span class="badge ${r.mati ? 'danger' : 'warning'}">${r.mati ? 'Mati' : 'Lambat'}</span>`, _anQty(r.it.stok),
+          fmtRp(r.it.nilaiStok), _anTgl(r.it.jualTerakhir), hari(r.tanpaJual), hari(r.umurLot), hari(r.hariStok),
+          r.mati ? 'Diskon / paket bundling, hentikan pembelian' : 'Kurangi pembelian, pajang lebih depan / promo'],
+        r: [r.it.n, r.mati ? 'Mati' : 'Lambat', r.it.stok, r.it.nilaiStok, r.it.jualTerakhir, r.tanpaJual, r.umurLot,
+          isFinite(r.hariStok) ? r.hariStok : '', r.mati ? 'Diskon / bundling, stop beli' : 'Kurangi pembelian, promo']
+      })), { kosong: 'Tidak ada stok lambat 👍' }) +
+    _anTabel('Margin rendah pada barang penting',
+      'Barang kelas A/B dengan margin di bawah 10% — kandidat naik harga sedikit, cari pemasok lain, atau negosiasi harga beli.',
+      ['Barang', 'Kelas', '#Omzet', '#Laba Kotor', '#Margin'],
+      marginRendah.map(r => ({
+        h: [link(r.it), kelasHtml(r.kelas), fmtRp(r.o12), fmtRp(r.l12), _anPct(r.margin)],
+        r: [r.it.n, r.kelas, r.o12, r.l12, r.margin]
+      })), { kosong: 'Tidak ada barang A/B dengan margin di bawah 10%' }) +
+    _anTabel('Kinerja semua barang',
+      escapeHtml(periode) + ' · Perputaran = HPP setahun ÷ nilai stok sekarang · GMROI = laba kotor setahun ÷ nilai stok sekarang',
+      ['Barang', 'Kelas', '#Qty', '#Omzet', '#Laba Kotor', '#Margin', '#Kumulatif Laba', '#Nilai Stok', '#Perputaran', '#GMROI', '#Sisa Hari'],
+      laku.map(r => ({
+        h: [link(r.it), kelasHtml(r.kelas), _anQty(r.q12), fmtRp(r.o12), fmtRp(r.l12), _anPct(r.margin), _anPct(r.kum, 0),
+          fmtRp(r.it.nilaiStok), x2(r.putar), x2(r.gmroi), hari(r.hariStok)],
+        r: [r.it.n, r.kelas, r.q12, r.o12, r.l12, r.margin, r.kum, r.it.nilaiStok, r.putar, r.gmroi, isFinite(r.hariStok) ? r.hariStok : '']
+      })), { kosong: 'Belum ada penjualan dalam 12 bulan terakhir rentang' });
+}
+
+function anExportCsv() {
+  if (!anState.csv || !anState.csv.length) { showToast('Tidak ada tabel untuk diunduh', 'warning'); return; }
+  const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const val = v => typeof v === 'number' ? (isFinite(v) ? String(Math.round(v * 100) / 100) : '') : q(v);
+  const lines = [];
+  anState.csv.forEach(t => {
+    lines.push(q(t.judul));
+    lines.push(t.cols.map(q).join(','));
+    t.rows.forEach(r => lines.push(r.map(val).join(',')));
+    lines.push('');
+  });
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'analisa-' + anState.tab + '-' + todayStr() + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 // ===== USERS (ADMIN) =====

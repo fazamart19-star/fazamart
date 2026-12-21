@@ -2282,6 +2282,134 @@ function getInventoryLots(token, kodeBarang) {
   return { success: true, data: lots };
 }
 
+// ====== ANALISA (Admin) ======
+/**
+ * Agregat bulanan per barang untuk menu Analisa. Semua turunan (tren, musiman, ABC, stok lambat)
+ * dihitung di frontend dari respons ini, jadi cukup satu panggilan per rentang tahun.
+ * Return data:
+ *  bulan : ['yyyy-MM', …] semua bulan dalam rentang (s/d bulan ini bila tahunSampai = tahun ini)
+ *  barang: [{ k, n, kat, sat, stok, nilaiStok, lotTertua, jualTerakhir }]
+ *  jual  : { kode: { 'yyyy-MM': [qty, omzet, hpp, jmlNota] } }  — omzet = SubTotal baris (sebelum diskon nota)
+ *  beli  : { kode: { 'yyyy-MM': [qty, nilaiBeli] } }
+ *  hariIni: 'yyyy-MM-dd'
+ */
+function getAnalisa(token, tahunDari, tahunSampai) {
+  return _readOnly(() => _getAnalisa(token, tahunDari, tahunSampai));
+}
+
+function _getAnalisa(token, tahunDari, tahunSampai) {
+  const auth = checkAuth(token, 'Admin');
+  if (!auth.ok) return { success: false, message: auth.error };
+  try {
+    const hariIni = formatDate(new Date());
+    const thIni = Number(hariIni.substring(0, 4));
+    let th2 = parseInt(tahunSampai, 10);
+    let th1 = parseInt(tahunDari, 10);
+    if (!(th2 >= 2000 && th2 <= 2100)) th2 = thIni;
+    if (!(th1 >= 2000 && th1 <= 2100)) th1 = th2 - 2;
+    if (th1 > th2) { const t = th1; th1 = th2; th2 = t; }
+    if (th2 - th1 > 9) th1 = th2 - 9;
+    const dari = th1 + '-01-01', sampai = th2 + '-12-31';
+    const ymAkhir = th2 >= thIni ? hariIni.substring(0, 7) : th2 + '-12';
+
+    const bulan = [];
+    for (let y = th1; y <= th2; y++) {
+      for (let m = 1; m <= 12; m++) {
+        const ym = y + '-' + (m < 10 ? '0' : '') + m;
+        if (ym > ymAkhir) break;
+        bulan.push(ym);
+      }
+    }
+
+    const r2 = n => Math.round(n * 100) / 100;
+    const namaDetail = {};
+
+    // Penjualan: tanggal header aktif → bulan; jualTerakhir dari seluruh riwayat
+    const tglJual = {};
+    getActivePenjualan().forEach(p => { tglJual[String(p.IDPenjualan)] = formatDate(p.Tanggal); });
+    const jual = {}, jualTerakhir = {}, notaSeen = {};
+    getAllData(SHEETS.PENJUALAN_DETAIL).forEach(d => {
+      const id = String(d.IDPenjualan);
+      const tgl = tglJual[id];
+      if (!tgl) return;
+      const kode = String(d.KodeBarang || '').trim();
+      if (!kode) return;
+      if (!namaDetail[kode]) namaDetail[kode] = d.NamaBarang;
+      if (!jualTerakhir[kode] || tgl > jualTerakhir[kode]) jualTerakhir[kode] = tgl;
+      if (tgl < dari || tgl > sampai) return;
+      const ym = tgl.substring(0, 7);
+      const per = jual[kode] || (jual[kode] = {});
+      const c = per[ym] || (per[ym] = [0, 0, 0, 0]);
+      c[0] += Number(d.Qty || 0);
+      c[1] += Number(d.SubTotal || 0);
+      c[2] += Number(d.HPP || 0);
+      const nk = kode + '|' + id;
+      if (!notaSeen[nk]) { notaSeen[nk] = true; c[3] += 1; }
+    });
+
+    // Pembelian
+    const tglBeli = {};
+    getActivePembelian().forEach(p => { tglBeli[String(p.IDPembelian)] = formatDate(p.Tanggal); });
+    const beli = {};
+    getAllData(SHEETS.PEMBELIAN_DETAIL).forEach(d => {
+      const tgl = tglBeli[String(d.IDPembelian)];
+      if (!tgl || tgl < dari || tgl > sampai) return;
+      const kode = String(d.KodeBarang || '').trim();
+      if (!kode) return;
+      if (!namaDetail[kode]) namaDetail[kode] = d.NamaBarang;
+      const qty = Number(d.Qty || 0);
+      const nilai = (d.SubTotal !== '' && d.SubTotal != null && !isNaN(d.SubTotal))
+        ? Number(d.SubTotal) : qty * Number(d.HargaBeli || 0);
+      const per = beli[kode] || (beli[kode] = {});
+      const c = per[tgl.substring(0, 7)] || (per[tgl.substring(0, 7)] = [0, 0]);
+      c[0] += qty;
+      c[1] += nilai;
+    });
+
+    // Stok sekarang & umur lot tertua
+    const stok = {};
+    getActiveLots().forEach(l => {
+      const sisa = Number(l.SisaQty || 0);
+      if (sisa <= 0) return;
+      const kode = String(l.KodeBarang || '').trim();
+      const s = stok[kode] || (stok[kode] = { stok: 0, nilai: 0, tertua: '' });
+      s.stok += sisa;
+      s.nilai += sisa * Number(l.HargaBeli || 0);
+      const t = formatDate(l.Tanggal);
+      if (t && (!s.tertua || t < s.tertua)) s.tertua = t;
+    });
+
+    const barang = [];
+    const ada = {};
+    const tambah = (kode, nama, kat, sat) => {
+      if (!kode || ada[kode]) return;
+      ada[kode] = true;
+      const s = stok[kode] || { stok: 0, nilai: 0, tertua: '' };
+      barang.push({
+        k: kode, n: String(nama || kode), kat: String(kat || ''), sat: String(sat || ''),
+        stok: r2(s.stok), nilaiStok: Math.round(s.nilai), lotTertua: s.tertua,
+        jualTerakhir: jualTerakhir[kode] || ''
+      });
+    };
+    getAllData(SHEETS.BARANG).forEach(b =>
+      tambah(String(b.KodeBarang || '').trim(), b.NamaBarang, b.Kategori, b.Satuan));
+    // Barang yang sudah dihapus dari master tetap tampil bila punya riwayat
+    Object.keys(namaDetail).forEach(k => tambah(k, namaDetail[k], '', ''));
+
+    // Bulatkan agar payload kecil
+    [jual, beli].forEach(obj => Object.keys(obj).forEach(k => Object.keys(obj[k]).forEach(ym => {
+      obj[k][ym] = obj[k][ym].map(r2);
+    })));
+
+    return {
+      success: true,
+      data: { tahunDari: th1, tahunSampai: th2, hariIni: hariIni, bulan: bulan, barang: barang, jual: jual, beli: beli }
+    };
+  } catch (err) {
+    return { success: false, message: 'Error: ' + err.message };
+  }
+}
+
 // ====== DASHBOARD ======
 /**
  * Data awal setelah login dalam SATU panggilan server (dulu 3: getMyFoto, getSettingsForUser,

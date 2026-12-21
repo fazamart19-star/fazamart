@@ -99,6 +99,7 @@ function _apiFns() {
     getBootstrap:          { fn: getBootstrap, auth: 'user' },
     getBatch:              { fn: getBatch, auth: 'user' },
     getDashboard:          { fn: getDashboard, auth: 'user' },
+    getAnalisa:            { fn: getAnalisa, auth: 'Admin' },
     bagiLabaRealisasi:     { fn: bagiLabaRealisasi, auth: 'Admin' },
 
     // Pengaturan
