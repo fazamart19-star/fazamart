@@ -5965,20 +5965,15 @@ function lkPrintDoc(sections, d, opt) {
   const toc = sections.length > 1 && !opt.cover ? `<div class="toc"><div class="toc-t">Daftar isi</div>${daftar}</div>` : '';
   const periode = _lkTgl(d.periode.dari) + ' – ' + _lkTgl(d.periode.sampai);
   const kontak = toko.kontak.length ? toko.kontak.map(escapeHtml).join('<br>') : '';
-  const foot = `<div class="foot"><span>${nama} · Laporan Keuangan · Periode ${escapeHtml(d.periode.dari)} s/d ${escapeHtml(d.periode.sampai)}</span><span>Dicetak ${waktu}${who ? ' oleh ' + who : ''}</span></div>`;
   const deco = lkDecoHtml();
   const logoImg = (cls) => logo ? `<img class="${cls}" src="${escapeHtml(logo)}" alt="">` : '';
 
-  // Halaman laporan: tabel-CSS dengan spacer atas yang diulang browser di tiap halaman lanjutan.
-  // Footer cetak + nomor halaman ditangani @page (margin box) sehingga tidak bergantung pada tinggi elemen;
-  // .sh-bot hanya tampil di layar (pratinjau).
-  const halaman = (isiHtml) => `<section class="lap">
-      <div class="deco deco-lap">${deco}</div>
-      <div class="sheet">
-        <div class="sh-g sh-top"><div class="sh-r"><div class="sh-c"></div></div></div>
-        <div class="sh-g sh-body"><div class="sh-r"><div class="sh-c">${isiHtml}</div></div></div>
-        <div class="sh-g sh-bot"><div class="sh-r"><div class="sh-c">${foot}</div></div></div>
-      </div>
+  // Halaman laporan: kotak A4 mandiri (kop + isi + footer). Laporan yang terlalu panjang dipecah ke
+  // lembar lanjutan oleh skrip paginasi di bawah, berdasarkan ukuran baris yang diukur.
+  const halaman = (isiHtml) => `<section class="lap rpt">
+      <div class="deco">${deco}</div>
+      <div class="pg">${isiHtml}</div>
+      <div class="pgfoot"><span>${nama} · Laporan Keuangan · Periode ${escapeHtml(d.periode.dari)} s/d ${escapeHtml(d.periode.sampai)}</span><span>Dicetak ${waktu}${who ? ' oleh ' + who : ''} · <span class="pgno"></span></span></div>
     </section>`;
   const judul = (t, sub) => `${kop}<div class="jdl">
             <div class="jdl-k">Laporan Keuangan · ${nama}</div>
@@ -6039,17 +6034,42 @@ function lkPrintDoc(sections, d, opt) {
       </div>
     </section>`;
 
-  // Footer dan nomor halaman dicetak browser di margin bawah setiap halaman (tidak bisa meluber)
-  const cs = s => String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  const pageCss = `@page{
-    @bottom-left{content:"${cs(toko.nama + ' · Laporan Keuangan · Periode ' + d.periode.dari + ' s/d ' + d.periode.sampai)}"}
-    @bottom-right{content:"${cs('Dicetak ' + waktuRaw + (whoRaw ? ' oleh ' + whoRaw : ''))} · Halaman " counter(page) " dari " counter(pages)}
-  }`;
   return `<!doctype html><html lang="id"><head><meta charset="utf-8">
     <title>Laporan Keuangan ${nama} ${escapeHtml(d.periode.dari)} sd ${escapeHtml(d.periode.sampai)}</title>
-    <style>${LK_PRINT_CSS}${pageCss}</style></head><body><div class="deco deco-print">${deco}</div>${cover}${isiLaporan}${tutup}
-    <script>window.onload=function(){setTimeout(function(){window.print();},250);};<\/script></body></html>`;
+    <style>${LK_PRINT_CSS}</style></head><body>${cover}${isiLaporan}${tutup}
+    <script>${LK_PAGINATE}<\/script></body></html>`;
 }
+
+// Paginasi eksplisit: ukur baris nyata, pecah tabel yang melewati batas menjadi lembar lanjutan, beri nomor halaman
+const LK_PAGINATE = `(function(){
+  var LIM=(290-18-3)*96/25.4;
+  function bot(el,lap){return el.getBoundingClientRect().bottom-lap.getBoundingClientRect().top;}
+  function has(r,re){return re.test(r.className);}
+  function split(lap){
+    for(var guard=0;guard<500;guard++){
+      var tbl=lap.querySelector('table.report-table'); if(!tbl||!tbl.tBodies[0]) return;
+      if(bot(tbl,lap)<=LIM) return;
+      var rows=[].slice.call(tbl.tBodies[0].rows), i=0;
+      while(i<rows.length&&bot(rows[i],lap)<=LIM) i++;
+      while(i>1&&has(rows[i],/r-(sub|total|grand|note)/)) i--;
+      while(i>1&&has(rows[i-1],/r-head/)) i--;
+      if(i<1) i=1;
+      if(i>=rows.length) return;
+      var nl=lap.cloneNode(true), nb=nl.querySelector('table.report-table').tBodies[0];
+      while(nb.rows.length) nb.deleteRow(0);
+      rows.slice(i).forEach(function(r){nb.appendChild(r);});
+      var t=nl.querySelector('.toc'); if(t) t.parentNode.removeChild(t);
+      var h=nl.querySelector('.jdl h1'); if(h&&!/lanjutan/.test(h.textContent)) h.textContent+=' (lanjutan)';
+      lap.parentNode.insertBefore(nl,lap.nextSibling);
+      lap=nl;
+    }
+  }
+  [].slice.call(document.querySelectorAll('.lap.rpt')).forEach(split);
+  var all=document.querySelectorAll('.lap');
+  [].forEach.call(all,function(l,i){var n=l.querySelector('.pgno'); if(n) n.textContent='Halaman '+(i+1)+' dari '+all.length;});
+  window.__lkPages=all.length;
+  window.addEventListener('load',function(){ if(!window.__lkNoPrint) setTimeout(function(){window.print();},300); });
+})();`;
 
 // Dekorasi halaman laporan: hanya pita tipis di tepi atas (navy + segmen oranye)
 function lkDecoHtml() {
@@ -6059,33 +6079,23 @@ function lkDecoHtml() {
 const LK_PRINT_CSS = `
   :root{--brand:#f26522;--navy:#0f1b33;--success:#0f1b33;--danger:#9f1239;--border:#e5e7eb;--text-muted:#6b7280}
   *{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-  /* Margin bawah, footer, dan nomor halaman dikelola @page (dihitung browser, tidak bisa meluber ke halaman kosong) */
-  @page{size:A4;margin:0 0 16mm;
-    @bottom-left{font:8px "Segoe UI",Roboto,Arial,sans-serif;color:#6b7280;padding:4mm 0 0 17mm;vertical-align:top;white-space:nowrap}
-    @bottom-right{font:8px "Segoe UI",Roboto,Arial,sans-serif;color:#6b7280;padding:4mm 17mm 0 0;vertical-align:top;white-space:nowrap}}
-  @page cover{margin:0;background:#0f1b33;@bottom-left{content:none}@bottom-right{content:none}}
-  @page tutup{margin:0;background:#0f1b33;@bottom-left{content:none}@bottom-right{content:none}}
+  /* Setiap lembar adalah kotak A4 mandiri (tinggi tetap 290mm, sisa 7mm); laporan panjang dipecah ke beberapa lembar oleh skrip paginasi */
+  @page{size:A4;margin:0}
+  @page cover{margin:0;background:#0f1b33}
+  @page tutup{margin:0;background:#0f1b33}
   body{margin:0;font-family:"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;font-size:11px;line-height:1.4;color:#1f2937;background:#e9ecf2;font-variant-numeric:tabular-nums}
-  .lap{position:relative;width:210mm;margin:16px auto;background:#fff;box-shadow:0 2px 12px rgba(15,27,51,.16)}
+  .lap{position:relative;width:210mm;height:290mm;overflow:hidden;margin:16px auto;background:#fff;box-shadow:0 2px 12px rgba(15,27,51,.16)}
   .lap+.lap{break-before:page;page-break-before:always}
   .cover{page:cover}.tutup{page:tutup}
-  .sheet{position:relative;z-index:1;display:table;width:100%;table-layout:fixed}
-  .sh-g{display:table-row-group}.sh-top{display:table-header-group}.sh-bot{display:table-footer-group}
-  .sh-r{display:table-row}.sh-c{display:table-cell;padding:0 17mm;vertical-align:top}
-  .sh-top .sh-r{height:15mm}.sh-bot .sh-r{height:14mm}.sh-bot .sh-c{vertical-align:bottom;padding-bottom:6mm}
-  /* Layar (pratinjau): semua lembar setinggi A4; laporan yang lebih panjang boleh tumbuh */
-  @media screen{.lap{min-height:297mm;overflow:hidden}.sheet{height:297mm}.cover,.tutup{height:297mm}}
-  /* Pita tipis di tepi atas: di layar per lembar, saat cetak satu lapisan fixed yang diulang di tiap halaman */
+  .pg{position:relative;z-index:1;padding:15mm 17mm 0}
+  .pgfoot{position:absolute;left:17mm;right:17mm;bottom:9mm;display:flex;justify-content:space-between;gap:12px;padding-top:5px;border-top:1px solid #cbd0d8;font-size:8px;color:#6b7280;white-space:nowrap}
+  /* Pita tipis di tepi atas setiap lembar laporan */
   .deco{position:absolute;left:0;right:0;top:0;height:3mm;pointer-events:none;z-index:0}
-  .deco-print{display:none}
   .d-band{position:absolute;inset:0;background:var(--navy)}
   .d-band:after{content:"";position:absolute;left:17mm;top:0;bottom:0;width:26mm;background:var(--brand)}
   @media print{
     html,body{background:none}
-    .lap{width:210mm;margin:0;box-shadow:none;background:none}
-    .deco-lap,.sh-bot{display:none}
-    .deco-print{display:block;position:fixed;z-index:-1}
-    .cover,.tutup{height:290mm;overflow:hidden}
+    .lap{margin:0;box-shadow:none}
   }
   /* ===== Cover ===== */
   .cover{background:#0f1b33;color:#fff;font-family:Georgia,"Times New Roman",serif}
