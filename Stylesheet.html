@@ -1402,6 +1402,17 @@ tr.row-pending td { opacity: .7; }
 .an-hover div { flex: 1; min-width: 0; }
 .an-hover div:hover { background: rgba(127,127,127,.08); }
 .an-scroll { max-height: 460px; overflow-y: auto; }
+.an-help { margin-left: auto; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface); font-size: 12.5px; font-weight: 600; color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+.an-help:hover, .an-help.active { color: var(--brand-dark); border-color: var(--brand); background: var(--brand-soft); }
+.an-bantuan { margin-bottom: 14px; padding: 14px 16px; background: var(--surface-2); border-radius: 12px; font-size: 13px; line-height: 1.55; }
+.an-bantuan[hidden] { display: none; }
+.an-bt { font-weight: 700; margin-bottom: 8px; }
+.an-bantuan dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+.an-bantuan dt { font-weight: 700; }
+.an-bantuan dd { margin: 0; }
+.an-bantuan p { margin: 10px 0 0; }
+.an-bantuan code { background: var(--surface); padding: 1px 5px; border-radius: 6px; }
+@media (max-width: 560px) { .an-bantuan dl { grid-template-columns: 1fr; gap: 0; } .an-bantuan dd { margin-bottom: 8px; } }
 .an-ctl { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 10px; }
 .an-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text); cursor: pointer; user-select: none; }
 .an-chip input { accent-color: var(--brand); width: 15px; height: 15px; margin: 0; }

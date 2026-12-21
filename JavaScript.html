@@ -3924,9 +3924,26 @@ function _anTabel(judul, sub, cols, rows, opts) {
     <div class="dash-card-head"><div>
       <div class="dash-title">${escapeHtml(judul)}</div>
       ${sub ? `<div class="dash-sub">${sub}</div>` : ''}
-    </div>${opts.kanan || ''}</div>
+    </div>${opts.kanan || ''}${opts.bantuan
+      ? '<button type="button" class="an-help" onclick="anBantuan(this)" aria-expanded="false" title="Penjelasan kolom dan cara hitung">? Cara membaca</button>' : ''}</div>
+    ${opts.bantuan ? `<div class="an-bantuan" hidden>${opts.bantuan}</div>` : ''}
     <div class="dt-wrap an-scroll"><table class="dt"><thead><tr>${th}</tr></thead><tbody>${body}</tbody></table></div>
   </div>`;
+}
+
+// Buka/tutup panel penjelasan di kartu tabel
+function anBantuan(btn) {
+  const card = btn.closest('.dash-card'), p = card && card.querySelector('.an-bantuan');
+  if (!p) return;
+  p.hidden = !p.hidden;
+  btn.setAttribute('aria-expanded', String(!p.hidden));
+  btn.classList.toggle('active', !p.hidden);
+}
+
+// Daftar istilah untuk panel penjelasan: [[istilah, arti], …]
+function _anIstilah(judul, daftar, catatan) {
+  return `<div class="an-bt">${escapeHtml(judul)}</div>
+    <dl>${daftar.map(d => `<dt>${d[0]}</dt><dd>${d[1]}</dd>`).join('')}</dl>${catatan || ''}`;
 }
 
 function _anCard(judul, sub, isi, kanan) {
@@ -4287,7 +4304,18 @@ function anHtmlKinerja() {
             '<b>' + _anQty(r.beli) + (r.it.sat ? ' ' + escapeHtml(r.it.sat) : '') + '</b>', _anRp(hrg == null ? null : hrg * r.beli)],
           r: [r.it.n, r.kelas, r.it.stok, r.harian, isFinite(r.hariStok) ? r.hariStok : '', r.f, r.rop, r.beli, hrg == null ? '' : hrg * r.beli]
         };
-      }), { kosong: 'Semua stok masih cukup' }) +
+      }), { kosong: 'Semua stok masih cukup', bantuan: _anIstilah('Cara membaca tabel Saran beli ulang', [
+        ['Daftar ini', `Hanya barang yang stoknya sudah ≤ <b>Titik Pesan</b>. Barang yang stoknya masih aman tidak muncul. Urutan: kelas A dulu, lalu yang sisa harinya paling sedikit.`],
+        ['Baris merah', `<b>Sisa Hari kurang dari ${AN_LEAD_HARI}</b> (kurang dari waktu tunggu pemasok): bila dipesan hari ini, stok kemungkinan habis sebelum barang datang. Mendesak — pesan sekarang.`],
+        ['Kelas', 'Kelas ABC dari tabel di atas. A = penyumbang laba terbesar, paling penting dijaga agar tidak kosong.'],
+        ['Stok', 'Stok sekarang (dari lot persediaan aktif).'],
+        ['Terjual/Hari', `Rata-rata terjual per hari = qty ${hari3} hari terakhir ÷ jumlah harinya.`],
+        ['Sisa Hari', 'Stok cukup untuk berapa hari lagi = Stok ÷ Terjual/Hari. 0 = habis hari ini.'],
+        ['Faktor Musim', 'Pengali untuk bulan depan: 1× = normal, 2× = diperkirakan 2 kali lebih ramai (dibatasi 0,5×–2×). Dari indeks musim barang itu. <b>Hanya dipakai bila datanya ≥ 12 bulan</b>; kalau belum, tampil 1×.'],
+        ['Titik Pesan', `Batas stok untuk memesan = Terjual/Hari × Faktor Musim × ${AN_LEAD_HARI + AN_CADANGAN_HARI} hari (waktu tunggu ${AN_LEAD_HARI} + cadangan ${AN_CADANGAN_HARI}). Stok sudah sampai angka ini → saatnya pesan.`],
+        ['Saran Beli', `Jumlah yang dibeli sekarang = Terjual/Hari × Faktor Musim × ${AN_SIKLUS_HARI + AN_CADANGAN_HARI} hari (${AN_SIKLUS_HARI} hari kebutuhan + ${AN_CADANGAN_HARI} cadangan) − Stok.`],
+        ['Perkiraan Biaya', 'Saran Beli × harga beli rata-rata barang itu pada rentang yang dipilih (bisa berbeda dari harga pemasok hari ini).']
+      ], `<p class="text-xs text-muted">Ini saran dari penjualan ${hari3} hari terakhir, bukan keputusan. Bila ada promo atau lonjakan sesaat, rata-ratanya bisa terlalu tinggi — sesuaikan dengan modal dan ruang simpan. Angka ${AN_LEAD_HARI}/${AN_CADANGAN_HARI}/${AN_SIKLUS_HARI} hari bisa diubah di konstanta <code>AN_LEAD_HARI</code>, <code>AN_CADANGAN_HARI</code>, <code>AN_SIKLUS_HARI</code>.</p>`) }) +
     _anTabel('Barang lambat / mati',
       'Stok masih ada tetapi tidak terjual ≥ 60 hari (mati: ≥ 90 hari / belum pernah terjual) atau stok cukup untuk > 120 hari. Uang yang tertahan di sini bisa diputar ke barang kelas A.',
       ['Barang', 'Status', '#Stok', '#Nilai Stok', 'Terakhir Terjual', '#Hari Tanpa Jual', '#Umur Lot Tertua', '#Sisa Hari', 'Saran'],
@@ -4297,7 +4325,14 @@ function anHtmlKinerja() {
           r.mati ? 'Diskon / paket bundling, hentikan pembelian' : 'Kurangi pembelian, pajang lebih depan / promo'],
         r: [r.it.n, r.mati ? 'Mati' : 'Lambat', r.it.stok, r.it.nilaiStok, r.it.jualTerakhir, r.tanpaJual, r.umurLot,
           isFinite(r.hariStok) ? r.hariStok : '', r.mati ? 'Diskon / bundling, stop beli' : 'Kurangi pembelian, promo']
-      })), { kosong: 'Tidak ada stok lambat 👍' }) +
+      })), { kosong: 'Tidak ada stok lambat 👍', bantuan: _anIstilah('Cara membaca tabel Barang lambat / mati', [
+        ['Lambat', 'Stok ada, tetapi tidak terjual 60–89 hari, atau stok cukup untuk lebih dari 120 hari penjualan.'],
+        ['Mati', 'Tidak terjual ≥ 90 hari atau belum pernah terjual sama sekali.'],
+        ['Nilai Stok', 'Uang yang tertahan di barang ini (sisa qty × harga beli lot).'],
+        ['Hari Tanpa Jual', 'Hari sejak penjualan terakhir (bila belum pernah terjual: sejak lot tertua masuk).'],
+        ['Umur Lot Tertua', 'Sudah berapa hari lot tertua yang masih tersisa disimpan.'],
+        ['Sisa Hari', 'Stok cukup untuk berapa hari lagi. ∞ = tidak ada penjualan sama sekali.']
+      ]) }) +
     _anTabel('Margin rendah pada barang penting',
       'Barang kelas A/B dengan margin di bawah 10% — kandidat naik harga sedikit, cari pemasok lain, atau negosiasi harga beli.',
       ['Barang', 'Kelas', '#Omzet', '#Laba Kotor', '#Margin'],
@@ -4312,7 +4347,14 @@ function anHtmlKinerja() {
         h: [link(r.it), kelasHtml(r.kelas), _anQty(r.q12), fmtRp(r.o12), fmtRp(r.l12), _anPct(r.margin), _anPct(r.kum, 0),
           fmtRp(r.it.nilaiStok), x2(r.putar), x2(r.gmroi), hari(r.hariStok)],
         r: [r.it.n, r.kelas, r.q12, r.o12, r.l12, r.margin, r.kum, r.it.nilaiStok, r.putar, r.gmroi, isFinite(r.hariStok) ? r.hariStok : '']
-      })), { kosong: 'Belum ada penjualan dalam 12 bulan terakhir rentang' });
+      })), { kosong: 'Belum ada penjualan dalam 12 bulan terakhir rentang', bantuan: _anIstilah('Cara membaca tabel Kinerja semua barang', [
+        ['Kelas', 'A = barang yang bersama-sama menyumbang ±80% laba kotor, B = berikutnya sampai 95%, C = sisanya.'],
+        ['Kumulatif Laba', 'Jumlah persentase laba barang ini beserta semua barang di atasnya.'],
+        ['Margin', 'Laba kotor ÷ omzet.'],
+        ['Perputaran', 'HPP setahun ÷ nilai stok sekarang. 12× berarti stok habis dan diganti ±12 kali setahun (± sebulan sekali). Makin tinggi makin baik.'],
+        ['GMROI', 'Laba kotor setahun ÷ nilai stok sekarang: berapa rupiah laba dari tiap Rp1 yang tertanam di stok. Di bawah 1× berarti stok menahan lebih banyak uang daripada laba yang dihasilkan.'],
+        ['Sisa Hari', 'Stok cukup untuk berapa hari lagi berdasarkan penjualan 3 bulan terakhir.']
+      ]) });
 }
 
 function anExportCsv() {
