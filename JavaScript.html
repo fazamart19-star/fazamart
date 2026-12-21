@@ -5831,6 +5831,12 @@ function lkPrint() {
     <div class="lk-pilih">
       <div class="lk-pilih-info">Periode <b>${escapeHtml(d.periode.dari)}</b> s/d <b>${escapeHtml(d.periode.sampai)}</b>.
         Setiap laporan dimulai di halaman baru dengan kop Faza Mart.</div>
+      <div class="lk-pilih-judul">Halaman tambahan</div>
+      <div class="lk-pilih-list" style="margin-bottom:14px">
+        <label class="lk-pilih-item"><input type="checkbox" name="lkExtra" value="cover" checked><span>Cover (halaman sampul + daftar isi)</span></label>
+        <label class="lk-pilih-item"><input type="checkbox" name="lkExtra" value="tutup" checked><span>Penutup (catatan penyajian)</span></label>
+      </div>
+      <div class="lk-pilih-judul">Laporan yang dicetak</div>
       <div class="lk-pilih-aksi">
         <button type="button" class="btn-secondary btn-sm" onclick="lkPilihSemua(true)">Pilih semua</button>
         <button type="button" class="btn-secondary btn-sm" onclick="lkPilihSemua(false)">Kosongkan</button>
@@ -5850,6 +5856,7 @@ function lkPilihSemua(v) {
 async function lkPrintRun() {
   const d = lkState.data;
   const pilih = Array.from(document.querySelectorAll('input[name="lkCetak"]:checked')).map(el => el.value);
+  const extra = Array.from(document.querySelectorAll('input[name="lkExtra"]:checked')).map(el => el.value);
   if (!d) return;
   if (!pilih.length) { showToast('Pilih minimal satu laporan', 'warning'); return; }
   // Buka jendela langsung di handler klik (sebelum await) agar tidak diblokir pop-up
@@ -5877,7 +5884,7 @@ async function lkPrintRun() {
       return { title: sp.title, sub: sp.subtitle, body: lkTableHtml(sp) };
     });
     win.document.open();
-    win.document.write(lkPrintDoc(sections, d));
+    win.document.write(lkPrintDoc(sections, d, { cover: extra.indexOf('cover') >= 0, tutup: extra.indexOf('tutup') >= 0 }));
     win.document.close();
   } catch (e) {
     win.close();
@@ -5934,7 +5941,13 @@ function lkPrintRingkasan(d) {
       <span><i style="background:#f26522"></i>Penjualan bersih <i style="background:#0f1b33"></i>Laba bersih</span></div>${tren}</div>` : ''}`;
 }
 
-function lkPrintDoc(sections, d) {
+function _lkTgl(s) {
+  const t = new Date(s + 'T00:00:00');
+  return isNaN(t) ? String(s) : t.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+function lkPrintDoc(sections, d, opt) {
+  opt = opt || {};
   const toko = _lkToko(), logo = _lkLogo();
   const who = escapeHtml(state.user ? (state.user.namaLengkap || state.user.NamaLengkap || state.user.username || '') : '');
   const waktu = escapeHtml(new Date().toLocaleString('id-ID', { dateStyle: 'long', timeStyle: 'short' }));
@@ -5947,30 +5960,71 @@ function lkPrintDoc(sections, d) {
       </div>
       ${toko.kontak.length ? `<div class="kop-k">${toko.kontak.map(escapeHtml).join('<br>')}</div>` : ''}
     </header>`;
-  const toc = sections.length > 1 ? `<div class="toc"><div class="toc-t">Daftar isi</div>
-      <ol>${sections.map(s => `<li>${escapeHtml(s.title)}</li>`).join('')}</ol></div>` : '';
-  // Tiap laporan = lembar A4 penuh. Struktur tabel-CSS: spacer atas (diulang di tiap halaman),
-  // isi (mengisi sisa tinggi), footer menempel di dasar halaman (juga diulang).
+  const daftar = `<ol>${sections.map(s => `<li>${escapeHtml(s.title)}</li>`).join('')}</ol>`;
+  // Daftar isi pindah ke cover bila cover dicetak; bila tidak, tetap di halaman laporan pertama
+  const toc = sections.length > 1 && !opt.cover ? `<div class="toc"><div class="toc-t">Daftar isi</div>${daftar}</div>` : '';
+  const periode = _lkTgl(d.periode.dari) + ' – ' + _lkTgl(d.periode.sampai);
+  const kontak = toko.kontak.length ? toko.kontak.map(escapeHtml).join('<br>') : '';
+  const foot = `<div class="foot"><span>${nama} · Laporan Keuangan · Periode ${escapeHtml(d.periode.dari)} s/d ${escapeHtml(d.periode.sampai)}</span><span>Dicetak ${waktu}${who ? ' oleh ' + who : ''}</span></div>`;
   const deco = lkDecoHtml(logo);
-  const isi = sections.map((s, i) => `<section class="lap">
-      <div class="deco deco-lap">${deco}</div>
+  // Satu halaman = lembar A4 penuh. Struktur tabel-CSS: spacer atas (diulang di tiap halaman),
+  // isi (mengisi sisa tinggi), footer menempel di dasar halaman (juga diulang).
+  const halaman = (kelas, isiHtml, footHtml, hero) => `<section class="lap ${kelas}">
+      <div class="deco deco-lap">${deco}</div>${hero || ''}
       <div class="sheet">
         <div class="sh-g sh-top"><div class="sh-r"><div class="sh-c"></div></div></div>
-        <div class="sh-g sh-body"><div class="sh-r"><div class="sh-c">
-          ${kop}
-          <div class="jdl">
-            <div class="jdl-k">Laporan Keuangan · ${nama}</div>
-            <h1>${escapeHtml(s.title)}</h1>
-            <div class="jdl-s">${escapeHtml(s.sub)} · Disajikan dalam Rupiah (Rp)</div>
-          </div>
-          ${i === 0 ? toc : ''}
-          ${s.body}
-        </div></div></div>
-        <div class="sh-g sh-bot"><div class="sh-r"><div class="sh-c">
-          <div class="foot"><span>${nama} · Laporan Keuangan · Periode ${escapeHtml(d.periode.dari)} s/d ${escapeHtml(d.periode.sampai)}</span><span>Dicetak ${waktu}${who ? ' oleh ' + who : ''}</span></div>
-        </div></div></div>
+        <div class="sh-g sh-body"><div class="sh-r"><div class="sh-c">${isiHtml}</div></div></div>
+        <div class="sh-g sh-bot"><div class="sh-r"><div class="sh-c">${footHtml}</div></div></div>
       </div>
-    </section>`).join('');
+    </section>`;
+  const judul = (t, sub) => `${kop}<div class="jdl">
+            <div class="jdl-k">Laporan Keuangan · ${nama}</div>
+            <h1>${escapeHtml(t)}</h1>
+            <div class="jdl-s">${escapeHtml(sub)}</div></div>`;
+
+  const cover = !opt.cover ? '' : halaman('cover', `
+      <div class="cv-main">
+        <div class="cv-k">Laporan Keuangan</div>
+        <h1 class="cv-h">Laporan Keuangan</h1>
+        <div class="cv-rule"></div>
+        <div class="cv-per"><span>Periode</span>${escapeHtml(periode)}</div>
+        <div class="cv-cur">Disajikan dalam Rupiah (Rp)</div>
+        <div class="cv-toc"><div class="toc-t">Daftar isi</div>${daftar}</div>
+      </div>`, `
+      <div class="cv-bot">
+        <div>${who ? 'Disusun oleh <b>' + who + '</b><br>' : ''}Dicetak ${waktu}</div>
+        ${kontak ? `<div class="cv-kontak">${kontak}</div>` : ''}
+      </div>`, `
+      <div class="cv-hero">
+        ${logo ? `<span class="cv-logo"><img src="${escapeHtml(logo)}" alt=""></span>` : ''}
+        <div class="cv-nama">${escapeHtml(toko.nama.toUpperCase())}</div>
+        <div class="cv-tag">Harga Bersahabat</div>
+      </div>`);
+
+  const isiLaporan = sections.map((s, i) => halaman('', `${judul(s.title, s.sub + ' · Disajikan dalam Rupiah (Rp)')}
+          ${i === 0 ? toc : ''}
+          ${s.body}`, foot)).join('');
+
+  const catatan = [
+    'Laporan ini disusun dari catatan transaksi ' + toko.nama + ' (penjualan, pembelian, pengeluaran, hutang-piutang, dan aset tetap) pada periode yang tertera.',
+    'Disajikan dalam Rupiah. Laporan ini bersifat manajemen internal dan belum diaudit oleh pihak independen.',
+    'Persediaan dan harga pokok penjualan dihitung dengan metode FIFO (masuk pertama, keluar pertama).',
+    'Angka dalam tanda kurung menunjukkan nilai pengurang atau negatif.'
+  ];
+  const tutup = !opt.tutup ? '' : halaman('tutup', `${judul('Catatan & Penutup', 'Periode ' + periode)}
+      <div class="pn-h">Catatan penyajian</div>
+      <ol class="pn-list">${catatan.map(c => `<li>${escapeHtml(c)}</li>`).join('')}</ol>
+      <div class="pn-h">Laporan dalam dokumen ini</div>
+      ${daftar}
+      <div class="pn-end">
+        ${logo ? `<img src="${escapeHtml(logo)}" alt="">` : ''}
+        <div class="pn-t">Terima kasih atas kepercayaan Anda</div>
+        <div class="pn-n">${escapeHtml(toko.nama.toUpperCase())}</div>
+        <div class="pn-tag">Harga Bersahabat</div>
+        <div class="cv-rule"></div>
+        ${kontak ? `<div class="pn-k">${kontak}</div>` : ''}
+      </div>`, foot);
+  const isi = cover + isiLaporan + tutup;
   return `<!doctype html><html lang="id"><head><meta charset="utf-8">
     <title>Laporan Keuangan ${nama} ${escapeHtml(d.periode.dari)} sd ${escapeHtml(d.periode.sampai)}</title>
     <style>${LK_PRINT_CSS}</style></head><body><div class="deco deco-print">${deco}</div>${isi}
@@ -6006,6 +6060,36 @@ const LK_PRINT_CSS = `
     .deco-lap{display:none}
     .deco-print{display:block;position:fixed;z-index:-1}
   }
+  /* Cover: blok navy di bagian atas halaman, judul di tengah, info penyusun di dasar */
+  .cv-hero{position:absolute;left:0;right:0;top:0;height:96mm;z-index:1;background:var(--navy);color:#fff;text-align:center;border-bottom:2mm solid var(--brand);display:flex;flex-direction:column;align-items:center;justify-content:center}
+  .cv-logo{display:flex;align-items:center;justify-content:center;width:30mm;height:30mm;border-radius:50%;background:#fff;margin-bottom:6mm}
+  .cv-logo img{width:21mm;height:21mm;object-fit:contain}
+  .cv-nama{font-size:26px;font-weight:700;letter-spacing:6px;padding-left:6px}
+  .cv-tag{font-size:10px;letter-spacing:4px;text-transform:uppercase;color:#fbb98f;margin-top:7px;padding-left:4px}
+  .cover .sh-top .sh-r{height:96mm}
+  .cv-main{padding-top:16mm}
+  .cv-k{font-size:10px;letter-spacing:3px;text-transform:uppercase;color:#6b7280;font-weight:600}
+  .cv-h{margin:8px 0 0;font-size:36px;line-height:1.1;font-weight:700;color:var(--navy);letter-spacing:.2px}
+  .cv-rule{width:24mm;height:2.5px;background:var(--brand);margin:14px 0}
+  .cv-per{font-size:15px;color:var(--navy);font-weight:600}
+  .cv-per span{display:block;font-size:9px;letter-spacing:1.6px;text-transform:uppercase;color:#6b7280;font-weight:600;margin-bottom:3px}
+  .cv-cur{font-size:10px;color:#6b7280;margin-top:6px}
+  .cv-toc{margin-top:22mm;max-width:92mm;font-size:11px;color:#374151}
+  .cv-toc ol{margin:5px 0 0;padding-left:18px;line-height:1.85}
+  .cv-bot{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;border-top:1px solid #cbd0d8;padding-top:8px;font-size:9.5px;line-height:1.6;color:#4b5563}
+  .cv-bot b{color:var(--navy)}.cv-kontak{text-align:right}
+  .cover .sh-bot .sh-r{height:26mm}.cover .sh-bot .sh-c{padding-bottom:10mm}
+  /* Penutup */
+  .pn-h{font-size:10px;font-weight:700;letter-spacing:.5px;color:var(--navy);margin:16px 0 6px;padding-bottom:4px;border-bottom:1px solid #cbd0d8;text-transform:uppercase}
+  .pn-list,.tutup ol{margin:0;padding-left:18px;font-size:11px;line-height:1.75;color:#374151}
+  .pn-list li{margin-bottom:4px}
+  .pn-end{margin-top:26mm;text-align:center;break-inside:avoid}
+  .pn-end img{width:17mm;height:17mm;object-fit:contain;margin-bottom:6px}
+  .pn-t{font-size:14px;font-weight:600;color:var(--navy)}
+  .pn-n{font-size:12px;font-weight:700;letter-spacing:3px;color:var(--navy);margin-top:10px}
+  .pn-tag{font-size:9px;letter-spacing:2.5px;text-transform:uppercase;color:var(--brand);margin-top:3px}
+  .pn-end .cv-rule{margin:12px auto}
+  .pn-k{font-size:9.5px;line-height:1.6;color:#6b7280}
   .kop{display:flex;align-items:center;gap:12px;padding-bottom:10px;border-bottom:1.5px solid var(--navy)}
   .kop-logo{width:46px;height:46px;object-fit:contain;flex-shrink:0}
   .kop-t{flex:1;min-width:0}
