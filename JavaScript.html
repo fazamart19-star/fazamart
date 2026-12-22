@@ -425,6 +425,12 @@ function softReload(loader) {
 
 // Ubah isi entri cache tanpa mengubah umurnya (entri basi tetap disegarkan dari server).
 // Dipakai agar apiCached tidak sempat merender data lama sesudah perubahan yang sudah diketahui.
+// Simpan pengaturan di memori dan di cache perangkat
+function pakaiSettings(s) {
+  state.settings = s;
+  cacheSet(cacheKey('getSettingsForUser', []), { success: true, data: s });
+}
+
 function cachePatch(key, fn) {
   const e = _cacheMap()[key];
   if (!e || !e.v) return;
@@ -977,9 +983,13 @@ function initApp() {
   const dashKey = cacheKey('getDashboard', [currentPeriod]);
   const boot = _apiCall('getBootstrap', [currentPeriod], 'silent');
   _prefetch[dashKey] = boot.then(r => (r && r.dashboard) ? r.dashboard : r);
+  // Pengaturan terakhir di perangkat ini dipakai dulu, supaya kartu toko & resi tidak kosong selagi server menjawab
+  const simpanan = cacheGet(cacheKey('getSettingsForUser', []));
+  if (simpanan && simpanan.v && simpanan.v.data) state.settings = simpanan.v.data;
   const settingsReady = boot.then(r => {
     if (!r || !r.success) return;
-    state.settings = r.settings || {};
+    pakaiSettings(r.settings || {});
+    if ($('orBody') && _orTab !== 'katalog') muatOrTab();
     // Foto dari server (sesi lama / perubahan dari perangkat lain)
     if (state.user && (r.fotoUrl || '') !== (state.user.fotoUrl || '')) setMyFotoUrl(r.fotoUrl);
     schedulePrefetch(0, true);  // lalu ambil data semua menu lain dalam 1 panggilan
@@ -5708,7 +5718,7 @@ async function saveSettings() {
   const res = await api('updateSettings', data);
   if (res && res.success) {
     showToast(res.message, 'success');
-    state.settings = Object.assign({}, state.settings || {}, data);  // jangan buang key lain (mis. bagiHasil)
+    pakaiSettings(Object.assign({}, state.settings || {}, data));  // jangan buang key lain (mis. bagiHasil)
   } else {
     showToast(res ? res.message : 'Error', 'danger');
   }

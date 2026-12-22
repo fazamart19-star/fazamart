@@ -81,7 +81,15 @@ function _orGagal(tab, res) {
 
 function muatOrTab() {
   const tab = _orTab, gagal = e => _orGagal(tab, { message: apiErrorMessage(e, 'Gagal memuat') });
-  if (tab === 'kartu') return renderKartuToko();
+  if (tab === 'kartu') {
+    _ktDiubah = false;
+    // Isian hanya digambar dari data server / simpanan, supaya form kosong tidak menimpa isi kartu
+    return apiCached('getSettingsForUser', res => {
+      if (!res || !res.success) { _orGagal(tab, res); return; }
+      state.settings = res.data;
+      if (_orTab === tab && $('orBody') && !_ktDiubah) renderKartuToko();
+    }).catch(gagal);
+  }
   if (tab === 'katalog') {
     return apiCached('getBarang', res => {
       if (!res || !res.success) { _orGagal(tab, res); return; }
@@ -445,6 +453,7 @@ async function simpanHarga(kode) {
 }
 
 // ===== KARTU TOKO =====
+let _ktDiubah = false;  // sudah diketik: penyegaran data tidak boleh menimpa isian
 function kartuTokoData() {
   const s = state.settings || {};
   let k = {};
@@ -459,9 +468,8 @@ function _namaMedsos(u) { const m = String(u || '').replace(/[?#].*$/, '').repla
 
 function renderKartuToko() {
   const k = kartuTokoData(), isAdmin = state.user.role === 'Admin';
-  if ($('orBody').contains(document.activeElement)) return;
   const f = (id, label, v, ph, tipe) => `<div class="field"><label for="kt_${id}">${label}</label><input type="${tipe || 'text'}" id="kt_${id}" value="${escapeHtml(v || '')}" placeholder="${ph || ''}"></div>`;
-  $('orBody').innerHTML = `<div class="kt-tata"><div class="card">
+  $('orBody').innerHTML = `<div class="kt-tata" oninput="_ktDiubah = true"><div class="card">
       <canvas id="ktCanvas" class="kt-canvas" role="img" aria-label="Kartu toko ${escapeHtml(k.nama)}"></canvas>
       <div class="rekap-aksi mt-3"><button class="btn-primary" id="ktBagikan" onclick="bagikanKartuToko()" hidden>Bagikan</button>
         <button class="btn-secondary rekap-wa" onclick="_waKirim('', teksKartuToko())">Kirim WA</button><button class="btn-secondary" onclick="unduhKartuToko()">Unduh gambar</button>
@@ -488,7 +496,8 @@ async function simpanKartuToko() {
   const data = { kartuToko: JSON.stringify(d) }, res = await api('updateSettings', data);
   if (!res || !res.success) { showToast(res ? res.message : 'Error', 'danger'); $('kt_buka').checked = kartuTokoData().buka; return; }
   const dulu = kartuTokoData().buka;
-  state.settings = Object.assign({}, state.settings || {}, data);
+  pakaiSettings(Object.assign({}, state.settings || {}, data));
+  _ktDiubah = false;
   showToast(dulu !== d.buka ? (d.buka ? 'Toko online dibuka' : 'Pemesanan online ditutup') : 'Kartu Toko tersimpan', 'success');
   gambarKartuToko();
 }
