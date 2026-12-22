@@ -1596,4 +1596,13 @@ tr.an-urgent td { background: var(--danger-bg); }
 /* Tombol "Simpan sebagai kontak" */
 .field > button[hidden] { display: none; }
 .field > [id$="_kontakBaru"] { align-self: flex-start; margin-top: 6px; }
+/* Piutang/hutang dikelompokkan per orang */
+.grup-row { cursor: pointer; }
+.grup-btn { background: none; border: 0; padding: 0; font: inherit; font-weight: 700; color: inherit; cursor: pointer; white-space: nowrap; }
+.grup-btn::before { content: '\25B8'; display: inline-block; width: 16px; }
+.grup-btn[aria-expanded="true"]::before { content: '\25BE'; }
+.grup-anak[hidden] { display: none; }
+tr.grup-anak > td, div.grup-anak > .cek-input-row { background: var(--surface-2); }
+tr.grup-anak > td:first-child, div.grup-anak > .cek-input-row > div:first-child { padding-left: 24px; }
+.grup-pemisah { width: 1px; align-self: stretch; background: var(--border-strong); }
 </style>

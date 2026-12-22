@@ -3387,16 +3387,37 @@ async function renderHutangPiutang() {
 
 function setHpTab(j) { hpJenis = j; renderHutangPiutang(); }
 
+let hpStatus = 'Belum Lunas';  // 'Belum Lunas' | 'Lunas' | 'Semua'
+let hpView = 'orang';           // 'orang' | 'transaksi'
+let _hpData = [];
+let _hpGrup = [];               // kunci nama per grup yang sedang dirender
+const hpTerbuka = new Set();    // kunci nama grup yang dibuka
+
 async function loadHutangPiutang() {
   return apiCached('getHutangPiutang', hpJenis, res => {
-  if (!res || !res.success) return;
-  if (res.data.length === 0) {
-    $('hpBody').innerHTML = '<div class="card"><div class="empty-state"><div class="icon">💳</div>Tidak ada ' + hpJenis.toLowerCase() + '</div></div>';
-    return;
-  }
-  const totalSisa = res.data.filter(d => d.Status === 'Belum Lunas').reduce((s, d) => s + Number(d.Sisa), 0);
-  const rows = res.data.map(d => `
-    <tr>
+    if (!res || !res.success) return;
+    _hpData = res.data;
+    renderHpBody();
+  });
+}
+
+function setHpStatus(s) { hpStatus = s; renderHpBody(); }
+function setHpView(v) { hpView = v; renderHpBody(); }
+
+// Kelompokkan per nama (tanpa membedakan huruf besar/kecil & spasi); indeks asli ikut disimpan
+function kelompokPerNama(list, ambilNama) {
+  const map = new Map();
+  list.forEach((d, i) => {
+    const k = kunciNama(ambilNama(d));
+    if (!map.has(k)) map.set(k, { kunci: k, nama: ambilNama(d), rows: [] });
+    map.get(k).rows.push({ d: d, i: i });
+  });
+  return Array.from(map.values());
+}
+
+function _hpBaris(d, anak) {
+  return `
+    <tr${anak}>
       <td class="font-mono text-xs">${escapeHtml(d.IDHutangPiutang)}</td>
       <td>${d.Tanggal}</td>
       <td class="fw-600">${escapeHtml(d.Pihak)}</td>
@@ -3409,8 +3430,53 @@ async function loadHutangPiutang() {
         ${d.Status === 'Belum Lunas' ? `<button class="btn-sm btn-primary" onclick='showAngsuranModal(${jsArg(d.IDHutangPiutang)}, ${jsArg(d.Pihak)}, ${d.Sisa})'>+ Bayar</button>` : ''}
         <button class="btn-sm btn-secondary" onclick='showAngsuranHistory(${jsArg(d.IDHutangPiutang)})'>Riwayat</button>
       </td>
-    </tr>
-  `).join('');
+    </tr>`;
+}
+
+function _hpBarisPerOrang(list) {
+  // Total grup tidak menghitung catatan yang sudah dihapus
+  const jumlah = (g, kolom) => g.rows.reduce((s, x) => s + (x.d.Status === 'Dihapus' ? 0 : Number(x.d[kolom]) || 0), 0);
+  const grup = kelompokPerNama(list, d => d.Pihak);
+  grup.forEach(g => { g.total = jumlah(g, 'Total'); g.terbayar = jumlah(g, 'Terbayar'); g.sisa = jumlah(g, 'Sisa'); });
+  grup.sort((a, b) => (b.sisa - a.sisa) || (b.total - a.total));
+  _hpGrup = grup.map(g => g.kunci);
+  return grup.map((g, n) => {
+    if (g.rows.length === 1) return _hpBaris(g.rows[0].d, '');
+    const buka = hpTerbuka.has(g.kunci);
+    const tertua = g.rows.map(x => x.d.Tanggal).sort()[0];
+    return `
+    <tr class="grup-row" onclick="toggleHpGrup(${n})">
+      <td><button type="button" class="grup-btn" id="hpg_btn_${n}" aria-expanded="${buka}">${g.rows.length} nota</button></td>
+      <td>${tertua}</td>
+      <td class="fw-700">${escapeHtml(g.nama)}</td>
+      <td></td>
+      <td class="num">${fmtRp(g.total)}</td>
+      <td class="num">${fmtRp(g.terbayar)}</td>
+      <td class="num fw-700" style="color:${g.sisa > 0 ? 'var(--danger)' : 'var(--success)'}">${fmtRp(g.sisa)}</td>
+      <td></td><td></td>
+    </tr>` + g.rows.map(x => _hpBaris(x.d, ` class="grup-anak" data-grup="${n}"${buka ? '' : ' hidden'}`)).join('');
+  }).join('');
+}
+
+function toggleHpGrup(n) {
+  const k = _hpGrup[n];
+  const buka = !hpTerbuka.has(k);
+  if (buka) hpTerbuka.add(k); else hpTerbuka.delete(k);
+  document.querySelectorAll('#hpBody tr[data-grup="' + n + '"]').forEach(tr => { tr.hidden = !buka; });
+  if ($('hpg_btn_' + n)) $('hpg_btn_' + n).setAttribute('aria-expanded', String(buka));
+}
+
+function renderHpBody() {
+  if (!$('hpBody')) return;
+  if (_hpData.length === 0) {
+    $('hpBody').innerHTML = '<div class="card"><div class="empty-state"><div class="icon">💳</div>Tidak ada ' + hpJenis.toLowerCase() + '</div></div>';
+    return;
+  }
+  const totalSisa = _hpData.filter(d => d.Status === 'Belum Lunas').reduce((s, d) => s + Number(d.Sisa), 0);
+  const list = _hpData.filter(d => hpStatus === 'Semua' || d.Status === hpStatus);
+  const orang = kelompokPerNama(list, d => d.Pihak).length;
+  const chip = (aktif, aksi, label) => `<button class="filter-chip ${aktif ? 'active' : ''}" onclick="${aksi}">${label}</button>`;
+  const rows = hpView === 'orang' ? _hpBarisPerOrang(list) : list.map(d => _hpBaris(d, '')).join('');
   $('hpBody').innerHTML = `
     <div class="stats-grid">
       <div class="stat-card ${hpJenis === 'Hutang' ? 'danger' : 'success'}">
@@ -3418,14 +3484,19 @@ async function loadHutangPiutang() {
         <div class="stat-label">Sisa ${hpJenis} Aktif</div>
         <div class="stat-value">${fmtRp(totalSisa)}</div>
       </div>
-      <div class="stat-card"><div class="stat-icon">📋</div><div class="stat-label">Total Record</div><div class="stat-value">${res.data.length}</div></div>
+      <div class="stat-card"><div class="stat-icon">📋</div><div class="stat-label">${hpStatus}</div><div class="stat-value">${orang} orang</div><div class="stat-meta">${list.length} nota</div></div>
     </div>
-    <div class="card"><div class="table-wrap"><table class="table">
+    <div class="filter-bar">
+      ${['Belum Lunas', 'Lunas', 'Semua'].map(s => chip(hpStatus === s, `setHpStatus('${s}')`, s)).join('')}
+      <span class="grup-pemisah" aria-hidden="true"></span>
+      ${chip(hpView === 'orang', "setHpView('orang')", '👤 Per orang')}
+      ${chip(hpView === 'transaksi', "setHpView('transaksi')", '🧾 Per transaksi')}
+    </div>
+    <div class="card">${list.length === 0 ? '<div class="empty-state">Tidak ada data dengan status ini</div>' : `<div class="table-wrap"><table class="table">
       <thead><tr><th>ID</th><th>Tanggal</th><th>Pihak</th><th>Ref</th><th class="num">Total</th><th class="num">Terbayar</th><th class="num">Sisa</th><th>Status</th><th></th></tr></thead>
       <tbody>${rows}</tbody>
-    </table></div></div>
+    </table></div>`}</div>
   `;
-  });
 }
 
 function showAngsuranModal(idHp, pihak, sisa) {
@@ -5359,7 +5430,7 @@ function renderCekForm() {
       <div class="card-header">
         <div>
           <div class="card-title">📗 Cek Piutang Outstanding</div>
-          <div class="card-subtitle">${d.piutang.length} record · Total laporan: <b>${fmtRp(d.totalPiutang)}</b></div>
+          <div class="card-subtitle">${kelompokPerNama(d.piutang, p => p.pihak).length} orang · ${d.piutang.length} nota · Total laporan: <b>${fmtRp(d.totalPiutang)}</b></div>
         </div>
       </div>
       ${d.piutang.length === 0 ?
@@ -5371,21 +5442,7 @@ function renderCekForm() {
           <div class="text-right">Sisa Aktual</div>
           <div class="text-right">Selisih</div>
         </div>
-        ${d.piutang.map((p, i) => `
-          <div class="cek-input-row">
-            <div>
-              <div class="fw-600">${escapeHtml(p.pihak)}</div>
-              <div class="text-xs text-muted">${escapeHtml(p.id)}</div>
-            </div>
-            <div class="text-right text-xs">${p.tanggal}</div>
-            <div class="text-right font-mono">${fmtRp(p.sisaLaporan)}</div>
-            <div>
-              <input type="number" min="0" value="${p.sisaAktual}"
-                oninput="updateCekPiutangAktual(${i}, this.value)" class="font-mono" data-draft="piutang:${escapeHtml(p.id)}" enterkeyhint="next">
-            </div>
-            <div class="text-right font-mono" id="cek_piutang_selisih_${i}">${fmtRp(0)}</div>
-          </div>
-        `).join('')}
+        ${cekPiutangHtml(d.piutang)}
         <div class="totals-box mt-3">
           <div class="total-row"><span>Total Piutang (Laporan)</span><span class="num">${fmtRp(d.totalPiutang)}</span></div>
           <div class="total-row"><span>Total Piutang (Aktual)</span><span class="num" id="cek_piutang_total_aktual">${fmtRp(d.totalPiutang)}</span></div>
@@ -5422,8 +5479,13 @@ function renderCekForm() {
   cekData.piutang.forEach((_, i) => updateCekPiutangAktual(i, cekData.piutang[i].sisaAktual));
 }
 
+// Isian aktual Cek Harian: kosong = sama dengan laporan, sedangkan 0 benar-benar 0
+function _cekAngka(value, laporan) {
+  return value === '' || value == null ? laporan : (Number(value) || 0);
+}
+
 function updateCekKasSelisih() {
-  const aktual = Number(($('cek_saldo_aktual') || {}).value) || 0;
+  const aktual = _cekAngka(($('cek_saldo_aktual') || {}).value, cekData.saldoKasLaporan);
   cekData.saldoKasAktual = aktual;
   const selisih = aktual - cekData.saldoKasLaporan;
   const el = $('cek_saldo_selisih');
@@ -5436,7 +5498,7 @@ function updateCekKasSelisih() {
 
 function updateCekStokAktual(idx, value) {
   const it = cekData.inventory[idx];
-  it.stokAktual = Number(value) || 0;
+  it.stokAktual = _cekAngka(value, it.stokLaporan);
   // Selisih qty
   const selisihQty = it.stokAktual - it.stokLaporan;
   const elSel = $('cek_stok_selisih_' + idx);
@@ -5447,7 +5509,7 @@ function updateCekStokAktual(idx, value) {
   // Nilai aktual (pakai harga beli rata-rata)
   it.nilaiAktual = it.stokAktual * it.hargaBeliRata;
   // Recompute totals
-  const totalAktual = cekData.inventory.reduce((s, x) => s + (Number(x.nilaiAktual) || x.nilaiLaporan), 0);
+  const totalAktual = cekData.inventory.reduce((s, x) => s + Number(x.nilaiAktual), 0);
   const selisihTotal = totalAktual - cekData.totalNilaiStok;
   if ($('cek_stok_total_aktual')) $('cek_stok_total_aktual').textContent = fmtRp(totalAktual);
   if ($('cek_stok_total_selisih')) {
@@ -5459,7 +5521,7 @@ function updateCekStokAktual(idx, value) {
 
 function updateCekHutangAktual(idx, value) {
   const h = cekData.hutang[idx];
-  h.sisaAktual = Number(value) || 0;
+  h.sisaAktual = _cekAngka(value, h.sisaLaporan);
   const selisih = h.sisaAktual - h.sisaLaporan;
   const elSel = $('cek_hutang_selisih_' + idx);
   if (elSel) {
@@ -5467,7 +5529,7 @@ function updateCekHutangAktual(idx, value) {
     elSel.className = 'text-right font-mono ' + (selisih === 0 ? 'selisih-nol' : (selisih > 0 ? 'selisih-negatif' : 'selisih-positif'));
     // Untuk hutang: aktual > laporan = jelek (hutang bertambah misterius), aktual < laporan = bagus
   }
-  const totalAktual = cekData.hutang.reduce((s, x) => s + (Number(x.sisaAktual) || x.sisaLaporan), 0);
+  const totalAktual = cekData.hutang.reduce((s, x) => s + Number(x.sisaAktual), 0);
   const selisihTotal = totalAktual - cekData.totalHutang;
   if ($('cek_hutang_total_aktual')) $('cek_hutang_total_aktual').textContent = fmtRp(totalAktual);
   if ($('cek_hutang_total_selisih')) {
@@ -5477,16 +5539,79 @@ function updateCekHutangAktual(idx, value) {
   }
 }
 
+// Piutang Cek Harian dikelompokkan per orang. Isian tetap per nota (indeks asli dipakai),
+// sehingga draft dan data yang disimpan tidak berubah.
+let _cekGrup = [];
+const cekTerbuka = new Set();
+
+function _cekPiutangBaris(p, i) {
+  return `
+    <div class="cek-input-row">
+      <div>
+        <div class="fw-600">${escapeHtml(p.pihak)}</div>
+        <div class="text-xs text-muted">${escapeHtml(p.id)}</div>
+      </div>
+      <div class="text-right text-xs">${p.tanggal}</div>
+      <div class="text-right font-mono">${fmtRp(p.sisaLaporan)}</div>
+      <div>
+        <input type="number" min="0" value="${p.sisaAktual}"
+          oninput="updateCekPiutangAktual(${i}, this.value)" class="font-mono" data-draft="piutang:${escapeHtml(p.id)}" enterkeyhint="next">
+      </div>
+      <div class="text-right font-mono" id="cek_piutang_selisih_${i}">${fmtRp(0)}</div>
+    </div>`;
+}
+
+function cekPiutangHtml(list) {
+  _cekGrup = kelompokPerNama(list, p => p.pihak);
+  _cekGrup.forEach(g => { g.laporan = g.rows.reduce((s, x) => s + x.d.sisaLaporan, 0); });
+  _cekGrup.sort((a, b) => b.laporan - a.laporan);
+  return _cekGrup.map((g, n) => {
+    if (g.rows.length === 1) return _cekPiutangBaris(g.rows[0].d, g.rows[0].i);
+    // Grup dengan selisih (mis. dari isian tersimpan) langsung dibuka
+    const buka = cekTerbuka.has(g.kunci) || g.rows.some(x => x.d.sisaAktual !== x.d.sisaLaporan);
+    return `
+    <div class="cek-input-row grup-row" onclick="toggleCekGrup(${n})">
+      <div><button type="button" class="grup-btn" id="cekg_btn_${n}" aria-expanded="${buka}">${escapeHtml(g.nama)}</button>
+        <div class="text-xs text-muted">${g.rows.length} nota</div></div>
+      <div class="text-right text-xs">${g.rows.map(x => x.d.tanggal).sort()[0]}</div>
+      <div class="text-right font-mono fw-700">${fmtRp(g.laporan)}</div>
+      <div class="text-right font-mono fw-700" id="cekg_aktual_${n}"></div>
+      <div class="text-right font-mono" id="cekg_selisih_${n}"></div>
+    </div>
+    <div class="grup-anak" id="cekg_${n}"${buka ? '' : ' hidden'}>${g.rows.map(x => _cekPiutangBaris(x.d, x.i)).join('')}</div>`;
+  }).join('');
+}
+
+function toggleCekGrup(n) {
+  const el = $('cekg_' + n);
+  if (!el) return;
+  el.hidden = !el.hidden;
+  if (el.hidden) cekTerbuka.delete(_cekGrup[n].kunci); else cekTerbuka.add(_cekGrup[n].kunci);
+  $('cekg_btn_' + n).setAttribute('aria-expanded', String(!el.hidden));
+}
+
+function _updateCekGrup(idx) {
+  const n = _cekGrup.findIndex(g => g.rows.some(x => x.i === idx));
+  if (n === -1 || !$('cekg_aktual_' + n)) return;
+  const g = _cekGrup[n];
+  const aktual = g.rows.reduce((s, x) => s + x.d.sisaAktual, 0);
+  const selisih = aktual - g.laporan;
+  $('cekg_aktual_' + n).textContent = fmtRp(aktual);
+  $('cekg_selisih_' + n).textContent = (selisih >= 0 ? '+' : '') + fmtRp(selisih);
+  $('cekg_selisih_' + n).className = 'text-right font-mono ' + (selisih === 0 ? 'selisih-nol' : (selisih > 0 ? 'selisih-positif' : 'selisih-negatif'));
+}
+
 function updateCekPiutangAktual(idx, value) {
   const p = cekData.piutang[idx];
-  p.sisaAktual = Number(value) || 0;
+  p.sisaAktual = _cekAngka(value, p.sisaLaporan);
   const selisih = p.sisaAktual - p.sisaLaporan;
   const elSel = $('cek_piutang_selisih_' + idx);
   if (elSel) {
     elSel.textContent = (selisih >= 0 ? '+' : '') + fmtRp(selisih);
     elSel.className = 'text-right font-mono ' + (selisih === 0 ? 'selisih-nol' : (selisih > 0 ? 'selisih-positif' : 'selisih-negatif'));
   }
-  const totalAktual = cekData.piutang.reduce((s, x) => s + (Number(x.sisaAktual) || x.sisaLaporan), 0);
+  _updateCekGrup(idx);
+  const totalAktual = cekData.piutang.reduce((s, x) => s + Number(x.sisaAktual), 0);
   const selisihTotal = totalAktual - cekData.totalPiutang;
   if ($('cek_piutang_total_aktual')) $('cek_piutang_total_aktual').textContent = fmtRp(totalAktual);
   if ($('cek_piutang_total_selisih')) {
@@ -5499,16 +5624,15 @@ function updateCekPiutangAktual(idx, value) {
 async function submitCekHarian() {
   if (!cekData) return;
   const totalNilaiStokAktual = cekData.inventory.reduce((s, x) =>
-    s + (Number(x.nilaiAktual) || x.nilaiLaporan), 0);
+    s + Number(x.nilaiAktual), 0);
   const totalHutangAktual = cekData.hutang.reduce((s, x) =>
-    s + (Number(x.sisaAktual) || x.sisaLaporan), 0);
-  const totalPiutangAktual = cekData.piutang.reduce((s, x) =>
-    s + (Number(x.sisaAktual) || x.sisaLaporan), 0);
+    s + Number(x.sisaAktual), 0);
+  const totalPiutangAktual = cekData.piutang.reduce((s, x) => s + Number(x.sisaAktual), 0);
 
   const payload = {
     tanggal: cekData.tanggalCek,
     saldoKasLaporan: cekData.saldoKasLaporan,
-    saldoKasAktual: Number(($('cek_saldo_aktual') || {}).value) || cekData.saldoKasLaporan,
+    saldoKasAktual: _cekAngka(($('cek_saldo_aktual') || {}).value, cekData.saldoKasLaporan),
     totalNilaiStokLaporan: cekData.totalNilaiStok,
     totalNilaiStokAktual: totalNilaiStokAktual,
     totalHutangLaporan: cekData.totalHutang,
@@ -5519,7 +5643,7 @@ async function submitCekHarian() {
     inventoryDetail: cekData.inventory.map(it => ({
       kode: it.kode, nama: it.nama,
       stokLaporan: it.stokLaporan, stokAktual: it.stokAktual,
-      nilaiLaporan: it.nilaiLaporan, nilaiAktual: it.nilaiAktual || it.nilaiLaporan
+      nilaiLaporan: it.nilaiLaporan, nilaiAktual: it.nilaiAktual
     })),
     hutangDetail: cekData.hutang.map(h => ({
       id: h.id, pihak: h.pihak,
@@ -5608,7 +5732,8 @@ function applyCekDraft(d) {
 function cekEnterNav(e) {
   if (e.key !== 'Enter' || !e.target.matches('#cekBody input[data-draft]')) return;
   e.preventDefault();
-  const all = Array.from(document.querySelectorAll('#cekBody input[data-draft]'));
+  // Input di grup tertutup tidak bisa difokus → dilewati
+  const all = Array.from(document.querySelectorAll('#cekBody input[data-draft]')).filter(el => el.offsetParent !== null);
   const next = all[all.indexOf(e.target) + 1];
   if (next) { next.focus(); next.select(); }
   else if ($('cek_catatan')) $('cek_catatan').focus();
