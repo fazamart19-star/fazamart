@@ -53,6 +53,7 @@ function _apiFns() {
     // Kontak (pelanggan & pemasok)
     getKontak:             { fn: getKontak, auth: 'user' },
     getRiwayatKontak:      { fn: getRiwayatKontak, auth: 'user' },
+    getRekapKontak:        { fn: getRekapKontak, auth: 'user' },
     addKontak:             { fn: addKontak, auth: 'user' },
     updateKontak:          { fn: updateKontak, auth: 'Admin' },
     deleteKontak:          { fn: deleteKontak, auth: 'Admin' },

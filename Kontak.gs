@@ -322,3 +322,64 @@ function imporKontak(token) {
     return { success: true, message: rows.length + ' kontak diimpor' };
   });
 }
+
+/**
+ * Rekap nota BELUM LUNAS satu pihak (untuk pengingat yang dikirim ke orangnya).
+ * jenis = 'Piutang' | 'Hutang'. Sengaja tanpa HPP/laba.
+ */
+function getRekapKontak(token, jenis, nama) {
+  const auth = checkAuth(token);
+  if (!auth.ok) return { success: false, message: auth.error };
+  const kunci = _kunciNama(nama);
+  if (!kunci || (jenis !== 'Piutang' && jenis !== 'Hutang')) return { success: false, message: 'Permintaan tidak valid' };
+
+  return _readOnly(() => {
+    const piutang = jenis === 'Piutang';
+    const hp = getAllData(SHEETS.HUTANG_PIUTANG).filter(h =>
+      h.Jenis === jenis && String(h.Status) === 'Belum Lunas' && _kunciNama(h.Pihak) === kunci);
+    if (!hp.length) return { success: false, message: 'Tidak ada ' + jenis.toLowerCase() + ' yang belum lunas untuk ' + nama };
+
+    const kolomId = piutang ? 'IDPenjualan' : 'IDPembelian';
+    const perNota = (sheetName, kolom) => {
+      const map = {};
+      getAllData(sheetName).forEach(r => { (map[String(r[kolom])] = map[String(r[kolom])] || []).push(r); });
+      return map;
+    };
+    const header = perNota(piutang ? SHEETS.PENJUALAN : SHEETS.PEMBELIAN, kolomId);
+    const detail = perNota(piutang ? SHEETS.PENJUALAN_DETAIL : SHEETS.PEMBELIAN_DETAIL, kolomId);
+    const angsuran = perNota(SHEETS.ANGSURAN, 'IDHutangPiutang');
+
+    const nota = hp.map(h => {
+      const ref = String(h.IDReferensi || '');
+      const head = (header[ref] || [])[0] || {};
+      const cicilan = (angsuran[String(h.IDHutangPiutang)] || [])
+        .map(a => ({ tanggal: formatDate(a.Tanggal), jumlah: Number(a.Jumlah || 0) }))
+        .sort((a, b) => a.tanggal.localeCompare(b.tanggal));
+      const dicicil = cicilan.reduce((s, c) => s + c.jumlah, 0);
+      return {
+        id: ref || String(h.IDHutangPiutang),
+        tanggal: formatDate(h.Tanggal),
+        items: (detail[ref] || []).sort((a, b) => Number(a.NoUrut) - Number(b.NoUrut)).map(d => ({
+          nama: String(d.NamaBarang), qty: Number(d.Qty || 0),
+          harga: Number(piutang ? d.HargaJual : d.HargaBeli) || 0, subTotal: Number(d.SubTotal || 0)
+        })),
+        diskon: Number(head.Diskon || 0),
+        biayaLain: Number(head.BiayaLain || 0),
+        total: Number(h.Total || 0),
+        uangMuka: Math.max(0, Number(h.Terbayar || 0) - dicicil),
+        cicilan: cicilan,
+        sisa: Number(h.Sisa || 0)
+      };
+    }).sort((a, b) => a.tanggal.localeCompare(b.tanggal));
+
+    const kontak = getAllData(SHEETS.KONTAK).find(c => _kunciNama(c.Nama) === kunci);
+    return {
+      success: true,
+      jenis: jenis,
+      nama: kontak ? String(kontak.Nama) : _rapikanNama(hp[0].Pihak),
+      noHp: kontak ? String(kontak.NoHP || '') : '',
+      nota: nota,
+      totalSisa: nota.reduce((s, n) => s + n.sisa, 0)
+    };
+  });
+}

@@ -3415,7 +3415,11 @@ function kelompokPerNama(list, ambilNama) {
   return Array.from(map.values());
 }
 
-function _hpBaris(d, anak) {
+function _hpTombolRekap(nama) {
+  return `<button class="btn-sm btn-secondary" onclick='event.stopPropagation(); showRekap(${jsArg(hpJenis)}, ${jsArg(nama)})'>🧾 Rekap</button>`;
+}
+
+function _hpBaris(d, anak, rekap) {
   return `
     <tr${anak}>
       <td class="font-mono text-xs">${escapeHtml(d.IDHutangPiutang)}</td>
@@ -3429,6 +3433,7 @@ function _hpBaris(d, anak) {
       <td>
         ${d.Status === 'Belum Lunas' ? `<button class="btn-sm btn-primary" onclick='showAngsuranModal(${jsArg(d.IDHutangPiutang)}, ${jsArg(d.Pihak)}, ${d.Sisa})'>+ Bayar</button>` : ''}
         <button class="btn-sm btn-secondary" onclick='showAngsuranHistory(${jsArg(d.IDHutangPiutang)})'>Riwayat</button>
+        ${rekap && d.Status === 'Belum Lunas' ? _hpTombolRekap(d.Pihak) : ''}
       </td>
     </tr>`;
 }
@@ -3441,7 +3446,7 @@ function _hpBarisPerOrang(list) {
   grup.sort((a, b) => (b.sisa - a.sisa) || (b.total - a.total));
   _hpGrup = grup.map(g => g.kunci);
   return grup.map((g, n) => {
-    if (g.rows.length === 1) return _hpBaris(g.rows[0].d, '');
+    if (g.rows.length === 1) return _hpBaris(g.rows[0].d, '', true);
     const buka = hpTerbuka.has(g.kunci);
     const tertua = g.rows.map(x => x.d.Tanggal).sort()[0];
     return `
@@ -3453,7 +3458,7 @@ function _hpBarisPerOrang(list) {
       <td class="num">${fmtRp(g.total)}</td>
       <td class="num">${fmtRp(g.terbayar)}</td>
       <td class="num fw-700" style="color:${g.sisa > 0 ? 'var(--danger)' : 'var(--success)'}">${fmtRp(g.sisa)}</td>
-      <td></td><td></td>
+      <td></td><td>${g.sisa > 0 ? _hpTombolRekap(g.nama) : ''}</td>
     </tr>` + g.rows.map(x => _hpBaris(x.d, ` class="grup-anak" data-grup="${n}"${buka ? '' : ' hidden'}`)).join('');
   }).join('');
 }
@@ -3497,6 +3502,365 @@ function renderHpBody() {
       <tbody>${rows}</tbody>
     </table></div>`}</div>
   `;
+}
+
+// ===== REKAP PENGINGAT HUTANG / PIUTANG =====
+// Gambar digambar sendiri di canvas (pratinjau = yang dikirim). Nominal SELALU tampil (tidak
+// mengikuti tombol sembunyikan nominal), jadi tidak memakai fmtRp.
+let _rekap = null;  // { data, blob, seq }
+let _rekapTimer = null;
+
+function _rkRp(n) { return 'Rp ' + (Math.round(Number(n) || 0) || 0).toLocaleString('id-ID'); }
+function _rkTgl(s) {
+  const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return String(s || '');
+  return Number(m[3]) + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'][m[2] - 1] + ' ' + m[1];
+}
+
+function _rkTeksBaku(d) {
+  return d.jenis === 'Piutang'
+    ? { judul: 'PENGINGAT TAGIHAN', total: 'Total yang belum dibayar',
+        pembuka: 'Berikut rincian belanja yang belum lunas. Mohon kesediaannya untuk melunasi. Abaikan yang sudah dibayar dan kabari kami.',
+        penutup: 'Terima kasih sudah berbelanja. Semoga rezekinya lancar.' }
+    : { judul: 'REKAP HUTANG KAMI', total: 'Total hutang kami',
+        pembuka: 'Berikut catatan hutang kami kepada Anda. Mohon dicek, dan kabari kami bila ada yang berbeda.',
+        penutup: 'Terima kasih atas kerja samanya.' };
+}
+
+function _rkKunciCatatan(jenis) { return 'fm_rekap_catatan_' + jenis; }
+function _rkCatatan() { return (($('rk_catatan') || {}).value || '').trim(); }
+// Baris tambahan di bawah subtotal (diskon / biaya) dan riwayat pembayaran
+function _rkRincian(n) {
+  const r = [];
+  if (n.diskon > 0) r.push(['Diskon', '- ' + _rkRp(n.diskon)]);
+  if (n.biayaLain > 0) r.push(['Biaya lain', _rkRp(n.biayaLain)]);
+  r.push(['Total nota', _rkRp(n.total), 'tebal']);
+  if (n.uangMuka > 0) r.push(['Uang muka', '- ' + _rkRp(n.uangMuka), 'bayar']);
+  n.cicilan.forEach(c => r.push(['Cicilan ' + _rkTgl(c.tanggal), '- ' + _rkRp(c.jumlah), 'bayar']));
+  return r;
+}
+
+async function showRekap(jenis, nama) {
+  const res = await api('getRekapKontak', jenis, nama);
+  if (!res || !res.success) { showToast(res ? res.message : 'Gagal memuat rekap', 'danger'); return; }
+  _rekap = { data: res, blob: null, seq: 0 };
+  let catatan = '';
+  try { catatan = localStorage.getItem(_rkKunciCatatan(jenis)) || ''; } catch (e) {}
+  const bisaSalin = !!(window.ClipboardItem && navigator.clipboard && navigator.clipboard.write);
+  openModal('Rekap: ' + res.nama, `
+    <div class="field mb-3"><label>Catatan (mis. nomor rekening atau batas waktu)</label>
+      <textarea id="rk_catatan" rows="2" oninput="ubahCatatanRekap()">${escapeHtml(catatan)}</textarea></div>
+    <div class="rekap-aksi">
+      <button class="btn-primary" id="rk_bagikan" onclick="bagikanRekap()" hidden>📤 Bagikan</button>
+      <button class="btn-secondary" onclick="unduhRekap()">⬇ Unduh gambar</button>
+      ${bisaSalin ? '<button class="btn-secondary" onclick="salinRekap()">📋 Salin gambar</button>' : ''}
+      <button class="btn-secondary" onclick="cetakRekap()">🖨 Cetak / PDF</button>
+      <button class="btn-secondary rekap-wa" onclick="waRekap()">💬 WhatsApp</button>
+    </div>
+    <div class="text-xs text-muted mb-3">${res.noHp ? 'WhatsApp akan dibuka ke ' + escapeHtml(res.noHp) : 'No. HP belum ada di Kontak; pilih penerima di WhatsApp'}. Teks terkirim tanpa gambar, jadi lampirkan gambarnya sendiri.</div>
+    <div class="rekap-pratinjau"><canvas id="rk_canvas" role="img" aria-label="Pratinjau rekap ${escapeHtml(res.nama)}"></canvas></div>
+  `, { large: true });
+  await gambarRekap();
+}
+
+function ubahCatatanRekap() {
+  try { localStorage.setItem(_rkKunciCatatan(_rekap.data.jenis), $('rk_catatan').value); } catch (e) {}
+  _rekap.blob = null;  // gambar lama tidak boleh terkirim dengan catatan lama
+  clearTimeout(_rekapTimer);
+  _rekapTimer = setTimeout(gambarRekap, 250);
+}
+
+function _rkMuatGambar(src) {
+  return new Promise(resolve => {
+    if (!src) return resolve(null);
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+async function gambarRekap() {
+  const rk = _rekap;
+  if (!rk || !$('rk_canvas')) return;
+  const seq = ++rk.seq;
+  const logo = await _rkMuatGambar(_lkLogo());
+  if (document.fonts && document.fonts.ready) await document.fonts.ready;
+  const canvas = $('rk_canvas');
+  if (!canvas || rk !== _rekap || seq !== rk.seq) return;
+  // Lintasan pertama hanya mengukur tinggi, lintasan kedua menggambar
+  const W = 640;
+  const tinggi = _rkLukis(document.createElement('canvas').getContext('2d'), W, rk.data, logo);
+  const skala = Math.min(2, 16000 / tinggi);  // batas tinggi canvas browser
+  canvas.width = Math.round(W * skala);
+  canvas.height = Math.round(tinggi * skala);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(skala, skala);
+  _rkLukis(ctx, W, rk.data, logo);
+  canvas.toBlob(blob => {
+    if (rk !== _rekap || seq !== rk.seq) return;
+    rk.blob = blob;
+    const btn = $('rk_bagikan');
+    if (btn) btn.hidden = !(navigator.canShare && navigator.canShare({ files: [_rkFile()] }));
+  }, 'image/png');
+}
+
+/** Gambar rekap pada ctx selebar W; return tinggi totalnya. */
+function _rkLukis(ctx, W, d, logo) {
+  const F = "'Plus Jakarta Sans', system-ui, sans-serif";
+  const NAVY = '#0f1b33', ORANYE = '#f26522', ORANYE_TUA = '#d14e0e', TEKS = '#1a1410', ABU = '#6b7280';
+  const GARIS = '#e8ecf4', HIJAU = '#15803d', MERAH = '#b91c1c', PAD = 32;
+  const baku = _rkTeksBaku(d), toko = _lkToko(), catatan = _rkCatatan();
+  let tulisAktif = true;  // false = hanya menghitung tinggi (untuk latar kartu)
+
+  const font = (ukuran, tebal) => { ctx.font = (tebal || 400) + ' ' + ukuran + 'px ' + F; };
+  const teks = (t, x, y, warna, rata) => {
+    if (!tulisAktif) return;
+    ctx.fillStyle = warna; ctx.textAlign = rata || 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText(t, x, y);
+  };
+  const kotak = (x, y, w, h, r, isi, tepi) => {
+    if (!tulisAktif) return;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+    if (isi) { ctx.fillStyle = isi; ctx.fill(); }
+    if (tepi) { ctx.strokeStyle = tepi; ctx.lineWidth = 1; ctx.stroke(); }
+  };
+  // Pecah teks agar muat selebar maks (kata yang terlalu panjang dipotong per huruf)
+  const bungkus = (t, maks) => {
+    const hasil = [];
+    String(t).split('\n').forEach(paragraf => {
+      let baris = '';
+      paragraf.split(/\s+/).filter(Boolean).forEach(kata => {
+        const coba = baris ? baris + ' ' + kata : kata;
+        if (ctx.measureText(coba).width <= maks) { baris = coba; return; }
+        if (baris) hasil.push(baris);
+        baris = kata;
+        while (ctx.measureText(baris).width > maks && baris.length > 1) {
+          let n = baris.length - 1;
+          while (n > 1 && ctx.measureText(baris.slice(0, n)).width > maks) n--;
+          hasil.push(baris.slice(0, n));
+          baris = baris.slice(n);
+        }
+      });
+      hasil.push(baris);
+    });
+    return hasil;
+  };
+
+  // Latar & kop
+  if (ctx.canvas.height > 150) { ctx.fillStyle = '#f6f8fc'; ctx.fillRect(0, 0, W, ctx.canvas.height); }
+  font(12);
+  const kontak = [];
+  toko.kontak.forEach(k => bungkus(k, W - 160).forEach(b => kontak.push(b)));
+  const tinggiKop = Math.max(120, 74 + kontak.length * 17);
+  ctx.fillStyle = NAVY; ctx.fillRect(0, 0, W, tinggiKop);
+  ctx.fillStyle = ORANYE; ctx.fillRect(0, tinggiKop, W, 5);
+  kotak(PAD, 26, 68, 68, 16, '#ffffff');
+  if (logo) ctx.drawImage(logo, PAD + 6, 32, 56, 56);
+  font(24, 800); teks(toko.nama, 120, 52, '#ffffff');
+  font(12); kontak.forEach((k, i) => teks(k, 120, 74 + i * 17, '#cbd5e1'));
+  let y = tinggiKop + 5 + 34;
+
+  // Judul & penerima
+  font(13, 800); teks(baku.judul, PAD, y, ORANYE_TUA);
+  font(12); teks(_rkTgl(todayStr()), W - PAD, y, ABU, 'right');
+  y += 30;
+  font(12); teks('Kepada Yth.', PAD, y, ABU);
+  font(22, 800);
+  bungkus(d.nama, W - PAD * 2).forEach(b => { y += 28; teks(b, PAD, y, TEKS); });
+  y += 18;
+
+  // Total
+  const grad = ctx.createLinearGradient(PAD, y, W - PAD, y + 92);
+  grad.addColorStop(0, '#ff8a45'); grad.addColorStop(1, ORANYE_TUA);
+  kotak(PAD, y, W - PAD * 2, 92, 18, grad);
+  font(13, 600); teks(baku.total, PAD + 22, y + 32, '#ffffff');
+  font(34, 800); teks(_rkRp(d.totalSisa), PAD + 22, y + 72, '#ffffff');
+  font(13, 700); teks(d.nota.length + ' nota', W - PAD - 22, y + 72, '#ffffff', 'right');
+  y += 92 + 28;
+
+  font(13);
+  bungkus(baku.pembuka, W - PAD * 2).forEach(b => { teks(b, PAD, y, TEKS); y += 20; });
+  y += 4;
+
+  // Kartu per nota
+  const kiri = PAD + 18, kanan = W - PAD - 18;
+  const isiNota = (n, no, atas) => {
+    let yy = atas + 28;
+    font(14, 800); teks('Nota ' + no + ' · ' + _rkTgl(n.tanggal), kiri, yy, TEKS);
+    yy += 17; font(11); teks(n.id, kiri, yy, ABU);
+    yy += 24;
+    n.items.forEach(it => {
+      font(13, 600);
+      bungkus(it.nama, kanan - kiri - 130).forEach((b, i) => {
+        if (i) yy += 18;
+        teks(b, kiri, yy, TEKS);
+        if (!i) teks(_rkRp(it.subTotal), kanan, yy, TEKS, 'right');
+      });
+      yy += 16; font(11.5); teks(fmtNum(it.qty) + ' × ' + _rkRp(it.harga), kiri, yy, ABU);
+      yy += 22;
+    });
+    if (tulisAktif) { ctx.fillStyle = GARIS; ctx.fillRect(kiri, yy - 10, kanan - kiri, 1); }
+    yy += 12;
+    _rkRincian(n).forEach(r => {
+      const bayar = r[2] === 'bayar';
+      font(12.5, r[2] === 'tebal' ? 700 : 400);
+      teks(r[0], kiri, yy, bayar ? HIJAU : TEKS);
+      teks(r[1], kanan, yy, bayar ? HIJAU : TEKS, 'right');
+      yy += 20;
+    });
+    yy += 2;
+    kotak(kiri - 8, yy - 8, kanan - kiri + 16, 34, 10, '#fef2f2');
+    font(13, 800); teks('Sisa nota ini', kiri, yy + 14, MERAH); teks(_rkRp(n.sisa), kanan, yy + 14, MERAH, 'right');
+    return yy + 26 + 14;
+  };
+  d.nota.forEach((n, i) => {
+    tulisAktif = false;
+    const bawah = isiNota(n, i + 1, y);
+    tulisAktif = true;
+    kotak(PAD, y, W - PAD * 2, bawah - y, 16, '#ffffff', GARIS);
+    isiNota(n, i + 1, y);
+    y = bawah + 14;
+  });
+
+  // Catatan & penutup
+  if (catatan) {
+    font(13);
+    const baris = bungkus(catatan, W - PAD * 2 - 36);
+    const h = 40 + baris.length * 20;
+    y += 4;
+    kotak(PAD, y, W - PAD * 2, h, 14, '#fff1e8', '#ffd9c4');
+    font(11, 800); teks('CATATAN', PAD + 18, y + 22, ORANYE_TUA);
+    font(13); baris.forEach((b, i) => teks(b, PAD + 18, y + 44 + i * 20, TEKS));
+    y += h + 14;
+  }
+  y += 18;
+  font(13, 600);
+  bungkus(baku.penutup, W - PAD * 2).forEach(b => { teks(b, W / 2, y, TEKS, 'center'); y += 20; });
+  y += 4; font(12, 800); teks(toko.nama, W / 2, y, ORANYE_TUA, 'center');
+  y += 26;
+  ctx.fillStyle = ORANYE; ctx.fillRect(0, y, W, 6);
+  return y + 6;
+}
+
+function _rkNamaFile() {
+  return 'rekap-' + _rekap.data.jenis.toLowerCase() + '-' +
+    (_rekap.data.nama.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'kontak') + '-' + todayStr() + '.png';
+}
+function _rkFile() { return new File([_rekap.blob], _rkNamaFile(), { type: 'image/png' }); }
+function _rkSiap() {
+  if (_rekap && _rekap.blob) return true;
+  showToast('Gambar masih disiapkan, coba lagi sebentar', 'warning');
+  return false;
+}
+
+function teksRekap(d, catatan) {
+  const baku = _rkTeksBaku(d), toko = _lkToko();
+  return ['*' + baku.judul + ' - ' + toko.nama + '*', '',
+    'Yth. ' + d.nama + ',', baku.pembuka, ''].concat(
+    d.nota.map((n, i) => (i + 1) + '. ' + _rkTgl(n.tanggal) + ': sisa ' + _rkRp(n.sisa)),
+    ['', '*' + baku.total + ': ' + _rkRp(d.totalSisa) + '*'],
+    catatan ? ['', catatan] : [],
+    ['', baku.penutup]).join('\n');
+}
+
+function waRekap() {
+  let hp = String(_rekap.data.noHp || '').replace(/\D/g, '');
+  if (hp.charAt(0) === '0') hp = '62' + hp.slice(1);
+  window.open('https://wa.me/' + (hp.length >= 8 ? hp : '') + '?text=' + encodeURIComponent(teksRekap(_rekap.data, _rkCatatan())), '_blank', 'noopener');
+}
+
+async function bagikanRekap() {
+  if (!_rkSiap()) return;
+  try {
+    await navigator.share({ files: [_rkFile()], text: teksRekap(_rekap.data, _rkCatatan()) });
+  } catch (e) {
+    if (e.name !== 'AbortError') showToast('Tidak bisa dibagikan, pakai Unduh gambar', 'warning');
+  }
+}
+
+function unduhRekap() {
+  if (!_rkSiap()) return;
+  const url = URL.createObjectURL(_rekap.blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = _rkNamaFile();
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+async function salinRekap() {
+  if (!_rkSiap()) return;
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': _rekap.blob })]);
+    showToast('Gambar disalin, tempel di WhatsApp', 'success');
+  } catch (e) {
+    showToast('Tidak bisa disalin, pakai Unduh gambar', 'warning');
+  }
+}
+
+/** Dokumen A4 untuk dicetak / disimpan sebagai PDF. */
+function rekapPrintDoc(d, catatan) {
+  const baku = _rkTeksBaku(d), toko = _lkToko(), logo = _lkLogo(), e = escapeHtml;
+  const baris = (cls, kiri, kanan) => `<tr class="${cls || ''}"><td colspan="3">${kiri}</td><td class="n">${kanan}</td></tr>`;
+  const nota = d.nota.map((n, i) => `
+    <section>
+      <h3>Nota ${i + 1} · ${_rkTgl(n.tanggal)} <small>${e(n.id)}</small></h3>
+      <table>
+        <thead><tr><th>Barang</th><th class="n">Qty</th><th class="n">Harga</th><th class="n">Subtotal</th></tr></thead>
+        <tbody>${n.items.map(it => `<tr><td>${e(it.nama)}</td><td class="n">${fmtNum(it.qty)}</td><td class="n">${_rkRp(it.harga)}</td><td class="n">${_rkRp(it.subTotal)}</td></tr>`).join('')}
+        ${_rkRincian(n).map(r => baris(r[2], e(r[0]), r[1])).join('')}
+        ${baris('sisa', 'Sisa nota ini', _rkRp(n.sisa))}</tbody>
+      </table>
+    </section>`).join('');
+  return `<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><title>${e(baku.judul + ' - ' + d.nama)}</title><style>
+    @page { size: A4; margin: 14mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body { font-family: 'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif; color: #1a1410; font-size: 11pt; margin: 0 auto; max-width: 182mm; }
+    header { display: flex; gap: 14px; align-items: center; background: #0f1b33; color: #fff; padding: 16px 20px; border-bottom: 4px solid #f26522; border-radius: 10px 10px 0 0; }
+    header img { width: 60px; height: 60px; background: #fff; border-radius: 12px; padding: 5px; }
+    header h1 { margin: 0 0 2px; font-size: 19pt; } header div div { font-size: 9pt; color: #cbd5e1; }
+    .judul { display: flex; justify-content: space-between; margin: 18px 0 6px; color: #d14e0e; font-weight: 800; }
+    .judul span:last-child { color: #6b7280; font-weight: 400; }
+    h2 { margin: 0 0 12px; font-size: 16pt; }
+    .total { background: linear-gradient(135deg, #ff8a45, #d14e0e); color: #fff; border-radius: 12px; padding: 14px 20px; }
+    .total b { display: block; font-size: 24pt; }
+    section { break-inside: avoid; margin-top: 16px; }
+    h3 { font-size: 11.5pt; margin: 0 0 6px; } h3 small { font-weight: 400; color: #6b7280; font-size: 8.5pt; }
+    table { width: 100%; border-collapse: collapse; }
+    th { background: #f6f8fc; font-size: 8.5pt; text-transform: uppercase; color: #6b7280; text-align: left; }
+    th, td { padding: 5px 8px; border-bottom: 1px solid #e8ecf4; }
+    .n { text-align: right; white-space: nowrap; }
+    tr.tebal td { font-weight: 700; } tr.bayar td { color: #15803d; }
+    tr.sisa td { background: #fef2f2; color: #b91c1c; font-weight: 800; }
+    .catatan { background: #fff1e8; border: 1px solid #ffd9c4; border-radius: 10px; padding: 10px 16px; margin-top: 18px; white-space: pre-wrap; break-inside: avoid; }
+    footer { text-align: center; margin-top: 22px; font-weight: 600; }
+  </style></head><body>
+    <header>${logo ? `<img src="${logo}" alt="">` : ''}<div><h1>${e(toko.nama)}</h1>${toko.kontak.map(k => `<div>${e(k)}</div>`).join('')}</div></header>
+    <div class="judul"><span>${baku.judul}</span><span>${_rkTgl(todayStr())}</span></div>
+    <h2>Kepada Yth. ${e(d.nama)}</h2>
+    <div class="total">${baku.total} (${d.nota.length} nota)<b>${_rkRp(d.totalSisa)}</b></div>
+    <p>${baku.pembuka}</p>
+    ${nota}
+    ${catatan ? `<div class="catatan">${e(catatan)}</div>` : ''}
+    <footer>${baku.penutup}<br>${e(toko.nama)}</footer>
+  </body></html>`;
+}
+
+function cetakRekap() {
+  const win = window.open('', '_blank');
+  if (!win) { showToast('Izinkan pop-up untuk mencetak', 'warning'); return; }
+  win.document.write(rekapPrintDoc(_rekap.data, _rkCatatan()));
+  win.document.close();
+  setTimeout(() => { win.focus(); win.print(); }, 500);
 }
 
 function showAngsuranModal(idHp, pihak, sisa) {
