@@ -39,7 +39,8 @@ const SHEETS = {
   CEK_HARIAN_DETAIL: 'CekHarianDetail',
   PROMO_POIN: 'PromoPoin',        // Member, poin, hadiah (Member.gs)
   HADIAH: 'Hadiah',
-  POIN_LOG: 'PoinLog'             // tukar hadiah & koreksi poin
+  POIN_LOG: 'PoinLog',            // tukar hadiah & koreksi poin
+  ORDERS: 'Orders'                // pesanan dari toko online (Orders.gs)
 };
 
 // ====== ENTRY POINT WEBAPP ======
@@ -602,6 +603,7 @@ function getBarang(token) {
     if (!stokMap[lot.KodeBarang]) stokMap[lot.KodeBarang] = 0;
     stokMap[lot.KodeBarang] += Number(lot.SisaQty || 0);
   });
+  const dipesan = _dipesan(_semuaOrder());  // pesanan toko online yang sudah diterima, belum jadi transaksi
 
   const result = barang.map(b => ({
     KodeBarang: b.KodeBarang,
@@ -613,7 +615,13 @@ function getBarang(token) {
     Status: b.Status,
     Gambar: b.Gambar || '',
     GambarUrl: gambarUrl_(b.Gambar),
-    StokSekarang: stokMap[b.KodeBarang] || 0
+    StokSekarang: stokMap[b.KodeBarang] || 0,
+    Dipesan: dipesan[String(b.KodeBarang).trim()] || 0,
+    HargaPromo: Number(b.HargaPromo || 0),
+    PromoMulai: b.PromoMulai ? formatDate(b.PromoMulai) : '',
+    PromoSelesai: b.PromoSelesai ? formatDate(b.PromoSelesai) : '',
+    Deskripsi: String(b.Deskripsi || ''),
+    TampilWeb: String(b.TampilWeb || '') !== 'Tidak'
   }));
   const kodeCount = {};
   result.forEach(b => { kodeCount[b.KodeBarang] = (kodeCount[b.KodeBarang] || 0) + 1; });
@@ -639,7 +647,9 @@ function addBarang(token, data) {
   }
 
   const sheet = getSheet(SHEETS.BARANG);
-  sheet.appendRow([
+  _pastikanKolom(sheet, BARANG_KOLOM_WEB);
+  const h = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  const baris = [
     kodeBarang,
     namaBarang,
     kategori || 'Umum',
@@ -649,8 +659,12 @@ function addBarang(token, data) {
     'Aktif',
     new Date(),
     ''
-  ]);
-  _buangKonfigPoin();  // kategori barang dipakai aturan promo
+  ];
+  while (baris.length < h.length) baris.push('');
+  baris[h.indexOf('Deskripsi')] = _teksSel(data.deskripsi);
+  baris[h.indexOf('TampilWeb')] = data.tampilWeb === false ? 'Tidak' : '';
+  sheet.appendRow(baris);
+  _buangKonfigPoin();  // kategori barang dipakai aturan promo; toko online ikut disegarkan
   logActivity(auth.user.username, 'ADD_BARANG', kodeBarang + ' - ' + namaBarang);
   return { success: true, message: 'Barang berhasil ditambahkan' };
 }
@@ -660,6 +674,7 @@ function updateBarang(token, kodeBarang, data) {
   if (!auth.ok) return { success: false, message: auth.error };
 
   const sheet = getSheet(SHEETS.BARANG);
+  if (data.deskripsi !== undefined) _pastikanKolom(sheet, BARANG_KOLOM_WEB);
   const values = sheet.getDataRange().getValues();
   const headers = values[0];
 
@@ -671,7 +686,9 @@ function updateBarang(token, kodeBarang, data) {
         Satuan: data.satuan,
         HargaJual: Number(data.hargaJual) || 0,
         StokMinimum: Number(data.stokMinimum) || 0,
-        Status: data.status || 'Aktif'
+        Status: data.status || 'Aktif',
+        Deskripsi: data.deskripsi === undefined ? undefined : _teksSel(data.deskripsi),
+        TampilWeb: data.tampilWeb === undefined ? undefined : (data.tampilWeb ? '' : 'Tidak')
       };
       Object.keys(updates).forEach(key => {
         const idx = headers.indexOf(key);
@@ -1132,6 +1149,9 @@ function addPenjualan(token, data) {
     const cid = _idDariKlien(data, 'PJ');
     const lama = _hasilSebelumnya(auth.user.username, cid, data, headerSheet, 'idPenjualan');
     if (lama) return lama;
+    // Menyelesaikan pesanan toko online: satu pesanan hanya boleh menjadi satu transaksi
+    const order = data.idOrder ? _orderUntukJual(data.idOrder) : null;
+    if (order && order.error) return { success: false, message: order.error };
 
     // Baris tujuan dihitung SEBELUM ada tulisan: getLastRow setelah appendRow akan memaksa
     // flush di tengah proses. Dengan ini semua tulisan ter-buffer dan dikirim sekali di akhir.
@@ -1214,6 +1234,8 @@ function addPenjualan(token, data) {
         total, bayar, sisaTagihan, 'Belum Lunas', '', auth.user.username, new Date()
       ]], hpStartRow);
     }
+
+    if (order) order.selesai(header, detail, auth.user.username);
 
     logActivity(auth.user.username, 'ADD_PENJUALAN',
       idPenjualan + ' Total: ' + total + ' Laba: ' + labaKotor);
@@ -2469,7 +2491,7 @@ const BATCH_FNS = {
   getAsetTetap: getAsetTetap, getLaporanKeuangan: getLaporanKeuangan,
   getKondisiSaatIni: getKondisiSaatIni, getCekHarianHistory: getCekHarianHistory,
   getUsers: getUsers, getSettingsForUser: getSettingsForUser, getKontak: getKontak,
-  getPoinInfo: getPoinInfo, getPenukaran: getPenukaran
+  getPoinInfo: getPoinInfo, getPenukaran: getPenukaran, getOrders: getOrders
 };
 function getBatch(token, requests) {
   const auth = checkAuth(token);
@@ -2775,6 +2797,7 @@ function updateSettings(token, settings) {
       sheet.appendRow([key, settings[key]]);
     }
   });
+  _buangToko();
   logActivity(auth.user.username, 'UPDATE_SETTINGS', JSON.stringify(settings));
   return { success: true, message: 'Pengaturan berhasil disimpan' };
 }
@@ -3348,6 +3371,7 @@ function deletePenjualan(token, idPenjualan) {
       }
     }
 
+    _orderNotaDihapus(id, auth.user.username);
     logActivity(auth.user.username, 'DELETE_PENJUALAN', id);
     return { success: true, message: 'Penjualan berhasil dihapus' };
   } finally {

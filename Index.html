@@ -158,6 +158,9 @@
         <span class="nav-icon"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 12l3 3 5-6"/></svg></span> Cek Harian
       </a>
       <div class="nav-group">Transaksi</div>
+      <a class="nav-link" data-page="orders" onclick="showPage('orders')">
+        <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M3 4h2.5l2.2 11h10.6L20.5 7H6.2"/><circle cx="9" cy="19.5" r="1.5"/><circle cx="17" cy="19.5" r="1.5"/></svg></span> Orders <b class="nav-angka" id="orAngka" hidden></b>
+      </a>
       <a class="nav-link" data-page="penjualan" onclick="showPage('penjualan')">
         <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7"/></svg></span> Penjualan
       </a>
@@ -295,6 +298,7 @@ window.FM_LOGO_LOGIN = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDA
 <?!= include('KartuMember'); ?>
 <?!= include('JavaScript'); ?>
 <?!= include('MemberUi'); ?>
+<?!= include('OrdersUi'); ?>
 
 </body>
 </html>

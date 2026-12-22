@@ -81,6 +81,17 @@ function _apiFns() {
     batalTukar:            { fn: batalTukar, auth: 'Admin' },
     koreksiPoin:           { fn: koreksiPoin, auth: 'Admin' },
 
+    // Toko online & pesanan (Orders.gs). Empat fungsi pertama = halaman toko, tanpa login.
+    getToko:               { fn: getToko, auth: 'public' },
+    buatPesanan:           { fn: buatPesanan, auth: 'public' },
+    getPesanan:            { fn: getPesanan, auth: 'public' },
+    jawabPesanan:          { fn: jawabPesanan, auth: 'public' },
+    getOrders:             { fn: getOrders, auth: 'user' },
+    getOrderBaru:          { fn: getOrderBaru, auth: 'user' },
+    simpanOrder:           { fn: simpanOrder, auth: 'user' },
+    ubahStatusOrder:       { fn: ubahStatusOrder, auth: 'user' },
+    updateHargaBarang:     { fn: updateHargaBarang, auth: 'user' },
+
     // Pembelian
     addPembelian:          { fn: addPembelian, auth: 'user' },
     getPembelian:          { fn: getPembelian, auth: 'user' },

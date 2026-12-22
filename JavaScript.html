@@ -373,7 +373,7 @@ function prefetchRequests(semuaMenu) {
   const reqs = [
     ['getDashboard', ['today']], ['getKondisiSaatIni', []],
     ['getPenjualan', [dari, '', false]], ['getPembelian', [dari, '', false]],
-    ['getInventory', []], ['getBarang', []], ['getKontak', []], ['getPoinInfo', []],
+    ['getInventory', []], ['getBarang', []], ['getKontak', []], ['getPoinInfo', []], ['getOrders', []],
     ['getHutangPiutang', ['Hutang']], ['getHutangPiutang', ['Piutang']],
     ['getModal', []], ['getAsetTetap', []], ['getPemasukanLain', []], ['getPengeluaranLain', []],
     ['getLaporanKeuangan', [awalBulan, hariIni]],
@@ -893,6 +893,7 @@ function doLogout(skipApi) {
     callApi('logout', state.token).catch(() => {});
   }
   cacheClear(true);  // data usaha tidak boleh tertinggal di perangkat setelah logout
+  _orBaru = null; _orders = []; tampilOrderBaru();
   localStorage.removeItem('fm_token');
   localStorage.removeItem('fm_user');
   state.token = null;
@@ -982,6 +983,7 @@ function initApp() {
     // Foto dari server (sesi lama / perubahan dari perangkat lain)
     if (state.user && (r.fotoUrl || '') !== (state.user.fotoUrl || '')) setMyFotoUrl(r.fotoUrl);
     schedulePrefetch(0, true);  // lalu ambil data semua menu lain dalam 1 panggilan
+    mulaiPantauOrder();
   }).catch(() => {});
 
   return Promise.allSettled([settingsReady, showPage('dashboard')]).then(() => {
@@ -1026,6 +1028,7 @@ function showPage(page) {
     barang: 'Daftar Barang',
     kontak: 'Kontak',
     member: 'Member & Poin',
+    orders: 'Orders',
     'hutang-piutang': 'Hutang & Piutang',
     modal: 'Modal',
     'aset-tetap': 'Aset Tetap',
@@ -1046,6 +1049,7 @@ function showPage(page) {
     barang: 'Kelola master data barang',
     kontak: 'Pelanggan dan pemasok',
     member: 'Promo poin, hadiah, dan penukaran',
+    orders: 'Pesanan toko online, harga, dan kartu toko',
     'hutang-piutang': 'Pantau hutang, piutang, dan angsuran',
     modal: 'Riwayat setoran modal usaha',
     'aset-tetap': 'Kendaraan & peralatan yang dibeli dari modal',
@@ -1067,6 +1071,7 @@ function showPage(page) {
     barang: renderBarang,
     kontak: renderKontak,
     member: renderMemberPoin,
+    orders: renderOrders,
     'hutang-piutang': renderHutangPiutang,
     modal: renderModalPage,
     'aset-tetap': renderAsetTetap,
@@ -1807,26 +1812,24 @@ function renderBarangTable(data) {
       <td class="fw-600"><div class="item-cell">${productThumb(b.KodeBarang, b.NamaBarang, b.GambarUrl)}<span>${escapeHtml(b.NamaBarang)}</span></div></td>
       <td>${escapeHtml(b.Kategori)}</td>
       <td>${escapeHtml(b.Satuan)}</td>
-      <td class="num">${fmtRp(b.HargaJual)}</td>
+      <td class="num">${fmtRp(b.HargaJual)}${_promoBarang(b) ? `<div class="text-xs text-muted">promo ${fmtRp(b.HargaPromo)}</div>` : ''}</td>
       <td class="num">
         <span class="badge ${b.StokSekarang <= b.StokMinimum ? (b.StokSekarang <= 0 ? 'danger' : 'warning') : 'success'}">
           ${fmtNum(b.StokSekarang)}
-        </span>
+        </span>${b.Dipesan ? `<div class="text-xs text-muted">dipesan ${fmtNum(b.Dipesan)}</div>` : ''}
       </td>
       <td class="num text-muted">${fmtNum(b.StokMinimum)}</td>
       <td><span class="badge ${b.Status === 'Aktif' ? 'success' : 'neutral'}">${b.Status}</span></td>
-      ${isAdmin ? `<td class="row-actions">
-        <button class="btn-icon edit" onclick='editBarang(${jsArg(b.KodeBarang)})' title="Edit">✎</button>
-        <button class="btn-icon" onclick='deleteBarangConfirm(${jsArg(b.KodeBarang)}, ${jsArg(b.NamaBarang)})' title="Hapus">×</button>
-      </td>` : ''}
+      <td class="row-actions"><button class="btn-sm btn-secondary" onclick='showHargaModal(${jsArg(b.KodeBarang)})'>Ubah harga</button>
+      ${isAdmin ? `<button class="btn-icon edit" onclick='editBarang(${jsArg(b.KodeBarang)})' title="Edit">✎</button>
+        <button class="btn-icon" onclick='deleteBarangConfirm(${jsArg(b.KodeBarang)}, ${jsArg(b.NamaBarang)})' title="Hapus">×</button>` : ''}</td>
     </tr>
   `).join('');
 
   $('barangBody').innerHTML = `<div class="card"><div class="table-wrap"><table class="table">
     <thead><tr>
       <th>Kode</th><th>Nama</th><th>Kategori</th><th>Satuan</th>
-      <th class="num">Harga Jual</th><th class="num">Stok</th><th class="num">Min</th><th>Status</th>
-      ${isAdmin ? '<th></th>' : ''}
+      <th class="num">Harga Jual</th><th class="num">Stok</th><th class="num">Min</th><th>Status</th><th></th>
     </tr></thead>
     <tbody>${rows}</tbody>
   </table></div></div>`;
@@ -1869,6 +1872,11 @@ function showAddBarangModal(barang) {
         </select>
       </div>
       ` : ''}
+      <div class="field full">
+        <label for="b_deskripsi">Deskripsi di toko online</label>
+        <textarea id="b_deskripsi" rows="2" maxlength="600" placeholder="contoh: ukuran, isi, keunggulan">${escapeHtml(barang ? barang.Deskripsi || '' : '')}</textarea>
+        <label class="kt-buka mt-2"><input type="checkbox" id="b_web" ${barang && barang.TampilWeb === false ? '' : 'checked'}> <span>Tampilkan di toko online</span></label>
+      </div>
       <div class="field full">
         <label>Foto Produk</label>
         <div class="foto-row">
@@ -1937,7 +1945,7 @@ async function onPickFoto(input) {
   const f = input.files && input.files[0];
   if (!f) return;
   try {
-    _foto.pending = await resizeImage(f, 300);
+    _foto.pending = await gambarUnggah(f, 800);  // cukup tajam untuk toko online
     _foto.remove = false;
     refreshFotoPreview();
   } catch (e) {
@@ -1959,7 +1967,9 @@ async function saveBarang(isEdit) {
     kategori: $('b_kategori').value.trim(),
     satuan: $('b_satuan').value.trim(),
     hargaJual: Number($('b_harga').value) || 0,
-    stokMinimum: Number($('b_min').value) || 0
+    stokMinimum: Number($('b_min').value) || 0,
+    deskripsi: $('b_deskripsi').value.trim(),
+    tampilWeb: $('b_web').checked
   };
   if (isEdit) data.status = $('b_status').value;
   if (!data.kodeBarang || !data.namaBarang || !data.satuan) {
@@ -1984,7 +1994,8 @@ async function saveBarang(isEdit) {
     if (fotoRes && !fotoRes.success) showToast('Barang tersimpan, tapi foto gagal: ' + fotoRes.message, 'warning');
     _foto = { existingUrl: '', pending: null, remove: false };
     closeModal();
-    softReload(loadBarang);
+    if ($('barangBody')) softReload(loadBarang);
+    else if ($('ktTabel')) muatOrTab();  // dibuka dari Orders → Katalog & Harga
   } else {
     showToast(res ? res.message : 'Error', 'danger');
   }
@@ -2652,7 +2663,7 @@ function removePembelianItem(idx) {
 // ===== PILIH BARANG (ketik untuk mencari) =====
 // Satu dropdown (#bpList) dipakai ulang untuk semua baris item; dipindah ke baris yang sedang
 // difokus. Indeks pencarian dibangun ulang hanya bila state.barangCache berganti.
-// j = 'pj' (penjualan: tampil stok, stok 0 tidak bisa dipilih) | 'pb' (pembelian).
+// j = 'pj' (penjualan: tampil stok, stok 0 tidak bisa dipilih) | 'or' (pesanan, sama) | 'pb' (pembelian).
 const BP_MAX = 50;
 const bp = { j: null, i: null, items: [], active: -1 };
 let _bpIdx = null;
@@ -2704,19 +2715,19 @@ function bpFilter(j, i) {
   bpRender(($(j + '_bp_' + i) || {}).value || '');
 }
 
-function _bpBisa(b) { return bp.j !== 'pj' || Number(b.StokSekarang) > 0; }
+function _bpBisa(b) { return bp.j === 'pb' || Number(b.StokSekarang) > 0; }
 
 function bpRender(q) {
   const toks = String(q || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
   let hasil = bpIndex().filter(x => toks.every(t => x.key.indexOf(t) !== -1)).map(x => x.b);
-  if (bp.j === 'pj') hasil.sort((a, b) => (_bpBisa(b) ? 1 : 0) - (_bpBisa(a) ? 1 : 0));  // stok ada dulu
+  if (bp.j !== 'pb') hasil.sort((a, b) => (_bpBisa(b) ? 1 : 0) - (_bpBisa(a) ? 1 : 0));  // stok ada dulu
   hasil = hasil.slice(0, BP_MAX);
   bp.items = hasil;
   bp.active = hasil.findIndex(_bpBisa);
   const el = bpEl();
   el.innerHTML = hasil.length ? hasil.map((b, k) => {
     const bisa = _bpBisa(b);
-    const meta = escapeHtml(b.KodeBarang) + (bp.j === 'pj' ? ' · stok ' + fmtNum(b.StokSekarang) : '') + (b.Satuan ? ' ' + escapeHtml(b.Satuan) : '');
+    const meta = escapeHtml(b.KodeBarang) + (bp.j !== 'pb' ? ' · stok ' + fmtNum(b.StokSekarang) : '') + (b.Satuan ? ' ' + escapeHtml(b.Satuan) : '') + (bp.j !== 'pb' && b.Dipesan ? ' · dipesan ' + fmtNum(b.Dipesan) : '');
     return `<div class="bp-opt${k === bp.active ? ' active' : ''}${bisa ? '' : ' disabled'}" role="option" aria-selected="${k === bp.active}" onclick="bpChoose(${k})">
       <span class="bp-nama">${escapeHtml(b.NamaBarang)}</span><span class="bp-meta">${meta}${bisa ? '' : ' · habis'}</span></div>`;
   }).join('') : '<div class="bp-empty">Barang tidak ditemukan</div>';
@@ -2745,6 +2756,7 @@ function bpChoose(k) {
   const j = bp.j, i = bp.i;
   bpClose();
   if (j === 'pj') updatePjItem(i, 'kodeBarang', b.KodeBarang);
+  else if (j === 'or') updateOrItem(i, 'kode', b.KodeBarang);
   else updatePbItem(i, 'kodeBarang', b.KodeBarang);
   focusSel(j + '_qty_' + i);
 }
@@ -2759,7 +2771,7 @@ function bpClose() {
 
 // Isi input dikembalikan ke nama barang yang terpilih (teks pencarian yang belum dipilih dibuang)
 function bpRestore(j, i) {
-  const it = (j === 'pj' ? penjualanItems : pembelianItems)[i];
+  const it = (j === 'pj' ? penjualanItems : j === 'or' ? _or.items : pembelianItems)[i];
   const inp = $(j + '_bp_' + i);
   if (inp && it) inp.value = it.namaBarang || '';
 }
@@ -3146,6 +3158,7 @@ function renderPenjualanTable() {
 
 async function showAddPenjualanModal(opts) {
   window.penjualanEditId = null;
+  window.penjualanOrderId = null;  // diisi reopenPenjualan bila menyelesaikan pesanan (menu Orders)
   window.penjualanEditQty = {};
   penjualanItems = [];
   // Form dibuka langsung dari cache barang (prefetch); stok disegarkan di latar belakang.
@@ -3267,8 +3280,19 @@ function removePenjualanItem(idx) {
   renderPenjualanItems();
 }
 
+function _tglPj() { return ($('pj_tanggal') || {}).value || todayStr(); }
+
+// Harga yang berlaku pada tgl (yyyy-MM-dd): harga promo bila sedang masanya. Sama dengan _hargaBerlaku di Orders.gs.
+function hargaBerlaku(b, tgl) {
+  const normal = Number(b.HargaJual) || 0, promo = Number(b.HargaPromo) || 0;
+  return promo > 0 && promo < normal && (!b.PromoMulai || tgl >= b.PromoMulai) && (!b.PromoSelesai || tgl <= b.PromoSelesai) ? promo : normal;
+}
+
 function _pjStokLabel(it) {
-  return 'Barang' + (it.stok ? ' (stok ' + fmtNum(it.stok) + ')' : '');
+  const b = state.barangCache.find(x => x.KodeBarang === it.kodeBarang);
+  const ket = [it.stok ? 'stok ' + fmtNum(it.stok) : '', b && b.Dipesan ? 'dipesan ' + fmtNum(b.Dipesan) : '',
+    b && hargaBerlaku(b, _tglPj()) < Number(b.HargaJual) ? 'harga promo' : ''].filter(Boolean);
+  return 'Barang' + (ket.length ? ' (' + ket.join(', ') + ')' : '');
 }
 
 function renderPenjualanItems() {
@@ -3294,7 +3318,7 @@ function updatePjItem(idx, field, value) {
     const b = state.barangCache.find(x => x.KodeBarang === value);
     if (b) {
       it.namaBarang = b.NamaBarang;
-      it.hargaJual = Number(b.HargaJual) || 0;
+      it.hargaJual = hargaBerlaku(b, _tglPj());
       it.stok = Number(b.StokSekarang) || 0;
       it.subTotal = Math.round(it.qty * it.hargaJual * 100) / 100;
     }
@@ -3400,6 +3424,7 @@ async function savePenjualan() {
     catatan: $('pj_catatan').value.trim(),
     poinDipakai: potPoin ? _pf.pakai : 0
   };
+  if (window.penjualanOrderId && !window.penjualanEditId) data.idOrder = window.penjualanOrderId;
   // Edit (admin): tetap menunggu server (rollback stok lama + alokasi ulang)
   if (window.penjualanEditId) {
     const res = await api('updatePenjualan', window.penjualanEditId, data);
@@ -3443,6 +3468,7 @@ async function savePenjualan() {
   closeModal();
   applyStokDelta(stokDelta);
   if ($('penjualanBody')) renderPenjualanTable();
+  if (data.idOrder && $('orBody') && _orTab === 'pesanan') renderPesanan();
   renderResi(header, detail, state.settings, { pending: true });
 }
 
@@ -3462,12 +3488,14 @@ async function reopenPenjualan(data) {
   $('pj_bayar').value = data.totalBayar || 0;
   $('pj_metode').value = data.metodeBayar || 'Tunai';
   $('pj_catatan').value = data.catatan || '';
+  if (data.idOrder) { window.penjualanOrderId = data.idOrder; orderInfoForm(data.idOrder); }
   renderPenjualanItems();
   poinFormCek(data.poinDipakai || 0);
 }
 
 queueHandlers.penjualan = {
   done(job, res) {
+    if (job.args[0].idOrder) segarkanOrders();
     if (res.stokBaru) applyStokBaru(res.stokBaru);
     if (res.row && $('penjualanBody')) sisipkanBarisPenjualan(res.row);
     else if (res.row) cachePatch(cacheKey('getPenjualan', [defaultDariStr(), '', false]), v => sisipkanBaris(v.data, res.row, 'IDPenjualan'));
@@ -3482,6 +3510,7 @@ queueHandlers.penjualan = {
     poinFormSegarkan();
   },
   failed(job) {
+    if (job.args[0].idOrder) segarkanOrders();
     refreshBarangCache();
     poinFormSegarkan();
     if ($('penjualanBody')) renderPenjualanTable();
@@ -3837,6 +3866,15 @@ function _rkTgl(s) {
 }
 
 function _rkTeksBaku(d) {
+  if (d.jenis === 'Pesanan') {
+    const antar = d.cara === 'Antar', siap = d.status === 'Siap';
+    return {
+      judul: siap ? (antar ? 'PESANAN DIANTAR' : 'PESANAN SIAP DIAMBIL') : 'KONFIRMASI PESANAN', total: 'Total pesanan', satuan: 'Pesanan ' + d.nomor, akhir: 'Total pesanan',
+      pembuka: siap ? (antar ? 'Pesanan Anda sudah disiapkan dan sedang kami antar.' : 'Pesanan Anda sudah siap. Silakan ambil di toko.')
+        : 'Pesanan Anda sudah kami terima. Berikut daftar belanja dan totalnya.' + (d.disetujui ? '' : ' Mohon dicek dan disetujui.'),
+      penutup: 'Terima kasih sudah berbelanja.'
+    };
+  }
   return d.jenis === 'Piutang'
     ? { judul: 'PENGINGAT TAGIHAN', total: 'Total yang belum dibayar',
         pembuka: 'Berikut rincian belanja yang belum lunas. Mohon kesediaannya untuk melunasi. Abaikan yang sudah dibayar dan kabari kami.',
@@ -3850,6 +3888,7 @@ function _rkKunciCatatan(jenis) { return 'fm_rekap_catatan_' + jenis; }
 function _rkCatatan() { return (($('rk_catatan') || {}).value || '').trim(); }
 // Baris tambahan di bawah subtotal (diskon / biaya) dan riwayat pembayaran
 function _rkRincian(n) {
+  if (n.biaya) return n.biaya.map(b => [b.nama, _rkRp(b.jumlah)]);  // pesanan: biaya dirinci satu per satu
   const r = [];
   if (n.diskon > 0) r.push(['Diskon', '- ' + _rkRp(n.diskon)]);
   if (n.biayaLain > 0) r.push(['Biaya lain', _rkRp(n.biayaLain)]);
@@ -3862,11 +3901,17 @@ function _rkRincian(n) {
 async function showRekap(jenis, nama) {
   const res = await api('getRekapKontak', jenis, nama);
   if (!res || !res.success) { showToast(res ? res.message : 'Gagal memuat rekap', 'danger'); return; }
+  return bukaRekap(res);
+}
+
+// res.jenis = 'Piutang' | 'Hutang' (getRekapKontak) | 'Pesanan' (showRekapOrder di OrdersUi)
+async function bukaRekap(res) {
+  const jenis = res.jenis, pesanan = jenis === 'Pesanan';
   _rekap = { data: res, blob: null, seq: 0 };
   let catatan = '';
   try { catatan = localStorage.getItem(_rkKunciCatatan(jenis)) || ''; } catch (e) {}
   const bisaSalin = !!(window.ClipboardItem && navigator.clipboard && navigator.clipboard.write);
-  openModal('Rekap: ' + res.nama, `
+  openModal((pesanan ? 'Kirim ke ' : 'Rekap: ') + res.nama, `
     <div class="field mb-3"><label>Catatan (mis. nomor rekening atau batas waktu)</label>
       <textarea id="rk_catatan" rows="2" oninput="ubahCatatanRekap()">${escapeHtml(catatan)}</textarea></div>
     <div class="rekap-aksi">
@@ -3876,7 +3921,7 @@ async function showRekap(jenis, nama) {
       <button class="btn-secondary" onclick="cetakRekap()">🖨 Cetak / PDF</button>
       <button class="btn-secondary rekap-wa" onclick="waRekap()">💬 WhatsApp</button>
     </div>
-    <div class="text-xs text-muted mb-3">${res.noHp ? 'WhatsApp akan dibuka ke ' + escapeHtml(res.noHp) : 'No. HP belum ada di Kontak; pilih penerima di WhatsApp'}. Teks terkirim tanpa gambar, jadi lampirkan gambarnya sendiri.</div>
+    <div class="text-xs text-muted mb-3">${res.noHp ? 'WhatsApp akan dibuka ke ' + escapeHtml(res.noHp) : 'No. HP belum ada di Kontak; pilih penerima di WhatsApp'}. ${pesanan ? 'Teksnya sudah berisi daftar belanja, total, dan link pantau pesanan. Gambar bisa Anda lampirkan sendiri.' : 'Teks terkirim tanpa gambar, jadi lampirkan gambarnya sendiri.'}</div>
     <div class="rekap-pratinjau"><canvas id="rk_canvas" role="img" aria-label="Pratinjau rekap ${escapeHtml(res.nama)}"></canvas></div>
   `, { large: true });
   await gambarRekap();
@@ -4001,7 +4046,7 @@ function _rkLukis(ctx, W, d, logo) {
   kotak(PAD, y, W - PAD * 2, 92, 18, grad);
   font(13, 600); teks(baku.total, PAD + 22, y + 32, '#ffffff');
   font(34, 800); teks(_rkRp(d.totalSisa), PAD + 22, y + 72, '#ffffff');
-  font(13, 700); teks(d.nota.length + ' nota', W - PAD - 22, y + 72, '#ffffff', 'right');
+  font(13, 700); teks(baku.satuan || d.nota.length + ' nota', W - PAD - 22, y + 72, '#ffffff', 'right');
   y += 92 + 28;
 
   font(13);
@@ -4012,8 +4057,8 @@ function _rkLukis(ctx, W, d, logo) {
   const kiri = PAD + 18, kanan = W - PAD - 18;
   const isiNota = (n, no, atas) => {
     let yy = atas + 28;
-    font(14, 800); teks('Nota ' + no + ' · ' + _rkTgl(n.tanggal), kiri, yy, TEKS);
-    yy += 17; font(11); teks(n.id, kiri, yy, ABU);
+    font(14, 800); teks(n.biaya ? 'Daftar belanja' : 'Nota ' + no + ' · ' + _rkTgl(n.tanggal), kiri, yy, TEKS);
+    yy += 17; font(11); teks(n.biaya ? 'Dipesan ' + _rkTgl(n.tanggal) + ' · ' + (d.cara === 'Antar' ? 'Diantar' : 'Ambil di toko') : n.id, kiri, yy, ABU);
     yy += 24;
     n.items.forEach(it => {
       font(13, 600);
@@ -4022,7 +4067,7 @@ function _rkLukis(ctx, W, d, logo) {
         teks(b, kiri, yy, TEKS);
         if (!i) teks(_rkRp(it.subTotal), kanan, yy, TEKS, 'right');
       });
-      yy += 16; font(11.5); teks(fmtNum(it.qty) + ' × ' + _rkRp(it.harga), kiri, yy, ABU);
+      yy += 16; font(11.5); teks(fmtNum(it.qty) + (it.satuan ? ' ' + it.satuan : '') + ' × ' + _rkRp(it.harga), kiri, yy, ABU);
       yy += 22;
     });
     if (tulisAktif) { ctx.fillStyle = GARIS; ctx.fillRect(kiri, yy - 10, kanan - kiri, 1); }
@@ -4035,8 +4080,8 @@ function _rkLukis(ctx, W, d, logo) {
       yy += 20;
     });
     yy += 2;
-    kotak(kiri - 8, yy - 8, kanan - kiri + 16, 34, 10, '#fef2f2');
-    font(13, 800); teks('Sisa nota ini', kiri, yy + 14, MERAH); teks(_rkRp(n.sisa), kanan, yy + 14, MERAH, 'right');
+    kotak(kiri - 8, yy - 8, kanan - kiri + 16, 34, 10, baku.akhir ? '#fff1e8' : '#fef2f2');
+    font(13, 800); teks(baku.akhir || 'Sisa nota ini', kiri, yy + 14, baku.akhir ? ORANYE_TUA : MERAH); teks(_rkRp(n.sisa), kanan, yy + 14, baku.akhir ? ORANYE_TUA : MERAH, 'right');
     return yy + 26 + 14;
   };
   d.nota.forEach((n, i) => {
@@ -4069,7 +4114,7 @@ function _rkLukis(ctx, W, d, logo) {
 }
 
 function _rkNamaFile() {
-  return 'rekap-' + _rekap.data.jenis.toLowerCase() + '-' +
+  return (_rekap.data.nomor ? '' : 'rekap-') + _rekap.data.jenis.toLowerCase() + (_rekap.data.nomor ? '-' + _rekap.data.nomor : '') + '-' +
     (_rekap.data.nama.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'kontak') + '-' + todayStr() + '.png';
 }
 function _rkFile() { return new File([_rekap.blob], _rkNamaFile(), { type: 'image/png' }); }
@@ -4081,6 +4126,16 @@ function _rkSiap() {
 
 function teksRekap(d, catatan) {
   const baku = _rkTeksBaku(d), toko = _lkToko();
+  if (d.jenis === 'Pesanan') {
+    const n = d.nota[0];
+    return ['*' + baku.judul + ' - ' + toko.nama + '*', 'No. pesanan: ' + d.nomor, '', 'Halo ' + d.nama + ',', baku.pembuka, ''].concat(
+      n.items.map((it, i) => (i + 1) + '. ' + it.nama + '\n    ' + fmtNum(it.qty) + ' ' + it.satuan + ' x ' + _rkRp(it.harga) + ' = ' + _rkRp(it.subTotal)),
+      n.biaya.length ? [''].concat(n.biaya.map(b => b.nama + ': ' + _rkRp(b.jumlah))) : [],
+      ['', '*Total: ' + _rkRp(d.totalSisa) + '*'],
+      d.cara === 'Antar' && d.alamat ? ['Diantar ke: ' + d.alamat] : [],
+      catatan ? ['', catatan] : [],
+      ['', (d.status === 'Diterima' && !d.disetujui ? 'Setujui atau pantau pesanan di sini:' : 'Pantau pesanan di sini:'), d.link, '', baku.penutup]).join('\n');
+  }
   return ['*' + baku.judul + ' - ' + toko.nama + '*', '',
     'Yth. ' + d.nama + ',', baku.pembuka, ''].concat(
     d.nota.map((n, i) => (i + 1) + '. ' + _rkTgl(n.tanggal) + ': sisa ' + _rkRp(n.sisa)),
@@ -4130,12 +4185,12 @@ function rekapPrintDoc(d, catatan) {
   const baris = (cls, kiri, kanan) => `<tr class="${cls || ''}"><td colspan="3">${kiri}</td><td class="n">${kanan}</td></tr>`;
   const nota = d.nota.map((n, i) => `
     <section>
-      <h3>Nota ${i + 1} · ${_rkTgl(n.tanggal)} <small>${e(n.id)}</small></h3>
+      <h3>${n.biaya ? 'Daftar belanja <small>dipesan ' + _rkTgl(n.tanggal) + ', ' + (d.cara === 'Antar' ? 'diantar' : 'ambil di toko') + '</small>' : `Nota ${i + 1} · ${_rkTgl(n.tanggal)} <small>${e(n.id)}</small>`}</h3>
       <table>
         <thead><tr><th>Barang</th><th class="n">Qty</th><th class="n">Harga</th><th class="n">Subtotal</th></tr></thead>
-        <tbody>${n.items.map(it => `<tr><td>${e(it.nama)}</td><td class="n">${fmtNum(it.qty)}</td><td class="n">${_rkRp(it.harga)}</td><td class="n">${_rkRp(it.subTotal)}</td></tr>`).join('')}
+        <tbody>${n.items.map(it => `<tr><td>${e(it.nama)}</td><td class="n">${fmtNum(it.qty)} ${e(it.satuan || '')}</td><td class="n">${_rkRp(it.harga)}</td><td class="n">${_rkRp(it.subTotal)}</td></tr>`).join('')}
         ${_rkRincian(n).map(r => baris(r[2], e(r[0]), r[1])).join('')}
-        ${baris('sisa', 'Sisa nota ini', _rkRp(n.sisa))}</tbody>
+        ${baris(baku.akhir ? 'akhir' : 'sisa', baku.akhir || 'Sisa nota ini', _rkRp(n.sisa))}</tbody>
       </table>
     </section>`).join('');
   return `<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><title>${e(baku.judul + ' - ' + d.nama)}</title><style>
@@ -4157,14 +4212,14 @@ function rekapPrintDoc(d, catatan) {
     th, td { padding: 5px 8px; border-bottom: 1px solid #e8ecf4; }
     .n { text-align: right; white-space: nowrap; }
     tr.tebal td { font-weight: 700; } tr.bayar td { color: #15803d; }
-    tr.sisa td { background: #fef2f2; color: #b91c1c; font-weight: 800; }
+    tr.sisa td { background: #fef2f2; color: #b91c1c; font-weight: 800; } tr.akhir td { background: #fff1e8; color: #d14e0e; font-weight: 800; }
     .catatan { background: #fff1e8; border: 1px solid #ffd9c4; border-radius: 10px; padding: 10px 16px; margin-top: 18px; white-space: pre-wrap; break-inside: avoid; }
     footer { text-align: center; margin-top: 22px; font-weight: 600; }
   </style></head><body>
     <header>${logo ? `<img src="${logo}" alt="">` : ''}<div><h1>${e(toko.nama)}</h1>${toko.kontak.map(k => `<div>${e(k)}</div>`).join('')}</div></header>
     <div class="judul"><span>${baku.judul}</span><span>${_rkTgl(todayStr())}</span></div>
     <h2>Kepada Yth. ${e(d.nama)}</h2>
-    <div class="total">${baku.total} (${d.nota.length} nota)<b>${_rkRp(d.totalSisa)}</b></div>
+    <div class="total">${baku.total} (${baku.satuan ? e(baku.satuan) : d.nota.length + ' nota'})<b>${_rkRp(d.totalSisa)}</b></div>
     <p>${baku.pembuka}</p>
     ${nota}
     ${catatan ? `<div class="catatan">${e(catatan)}</div>` : ''}

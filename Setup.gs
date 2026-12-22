@@ -24,7 +24,7 @@ function initialSetup() {
     Barang: [
       'KodeBarang', 'NamaBarang', 'Kategori', 'Satuan',
       'HargaJual', 'StokMinimum', 'Status', 'DibuatPada', 'Gambar'
-    ],
+    ].concat(BARANG_KOLOM_WEB),
     Kontak: KONTAK_HEADERS,
     Pembelian: [
       'IDPembelian', 'Tanggal', 'Supplier', 'Subtotal',
@@ -81,6 +81,7 @@ function initialSetup() {
     PromoPoin: PROMO_HEADERS,
     Hadiah: HADIAH_HEADERS,
     PoinLog: POIN_LOG_HEADERS,
+    Orders: ORDER_HEADERS,
     Settings: ['Key', 'Value'],
     Log: ['Tanggal', 'Username', 'Action', 'Detail'],
     CekHarian: [
@@ -254,7 +255,7 @@ function resetAllData() {
     'HutangPiutang', 'Angsuran', 'Modal',
     'PemasukanLain', 'PengeluaranLain', 'AsetTetap', 'Log',
     'CekHarian', 'CekHarianDetail', 'Kontak',
-    'PromoPoin', 'Hadiah', 'PoinLog'
+    'PromoPoin', 'Hadiah', 'PoinLog', 'Orders'
   ];
   sheetsToReset.forEach(name => {
     const s = ss.getSheetByName(name);

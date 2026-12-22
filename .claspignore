@@ -2,6 +2,7 @@
 !Code.gs
 !Kontak.gs
 !Member.gs
+!Orders.gs
 !Insight.gs
 !Setup.gs
 !Api.gs
@@ -11,6 +12,7 @@
 !QrCode.html
 !KartuMember.html
 !MemberUi.html
+!OrdersUi.html
 !Stylesheet.html
 !LoginAssets.html
 !appsscript.json

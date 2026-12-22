@@ -1,0 +1,584 @@
+<script>
+// ===== ORDERS: PESANAN TOKO ONLINE, KATALOG & HARGA, KARTU TOKO =====
+// Server: Orders.gs. Halaman pembeli: pages/toko.html.
+const TOKO_URL = 'https://fazamart19-star.github.io/fazamart/toko.html';
+const OR_TABS = [['pesanan', 'Pesanan'], ['katalog', 'Katalog & Harga'], ['kartu', 'Kartu Toko']];
+const OR_BADGE = { Baru: 'danger', Diterima: 'warning', Siap: 'info', Selesai: 'success', Dibatalkan: 'neutral' };
+let _orders = [];
+let _orTab = 'pesanan';
+let _orSaring = 'Berjalan';
+let _or = null;          // pesanan yang terbuka: { o, items, biaya, awal }
+let _orBaru = null;      // { jumlah, terakhir } hasil pengecekan terakhir
+let _orPantau = null;
+
+// ----- Pemberitahuan pesanan baru: angka di menu, bunyi, judul tab -----
+async function cekOrderBaru() {
+  if (!state.token || !state.user) return;
+  const token = state.token;
+  try {
+    const r = await serverApi.call('getOrderBaru', token);
+    if (!r || !r.success || state.token !== token) return;
+    const lama = _orBaru;
+    _orBaru = r;
+    tampilOrderBaru();
+    if (r.jumlah && (!lama || (r.terakhir && r.terakhir > lama.terakhir))) {
+      showToast(r.jumlah + ' pesanan baru menunggu dicek di menu Orders', 'info');
+      if (lama) bunyiOrder();
+    }
+    if (lama && JSON.stringify(lama) !== JSON.stringify(r)) segarkanOrders();
+  } catch (e) {
+    // Server lama belum punya fungsi ini: berhenti sampai halaman dimuat ulang
+    if (e && (e.code === 'NOT_ALLOWED' || /tidak dikenal|not a function/i.test(String(e.message)))) { clearInterval(_orPantau); _orPantau = 'mati'; }
+  }
+}
+
+function tampilOrderBaru() {
+  const n = state.user && _orBaru ? _orBaru.jumlah : 0, el = $('orAngka');
+  if (el) { el.hidden = !n; el.textContent = n; el.setAttribute('aria-label', n + ' pesanan baru'); }
+  document.title = (n ? '(' + n + ') ' : '') + document.title.replace(/^\(\d+\) /, '');
+}
+
+function mulaiPantauOrder() {
+  if (_orPantau) return;
+  let putaran = 0;
+  _orPantau = setInterval(() => { putaran++; if (!document.hidden || putaran % 2 === 0) cekOrderBaru(); }, 60000);
+  cekOrderBaru();
+}
+
+let _orAudio = null;
+document.addEventListener('pointerdown', () => { try { _orAudio = _orAudio || new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { /* tanpa bunyi */ } }, { once: true });
+function bunyiOrder() {
+  const a = _orAudio;
+  if (!a) return;
+  try {
+    a.resume();
+    [[880, 0], [1175, .18]].forEach(([hz, t]) => {
+      const o = a.createOscillator(), g = a.createGain(), mulai = a.currentTime + t;
+      o.frequency.value = hz; o.connect(g); g.connect(a.destination);
+      g.gain.setValueAtTime(.0001, mulai); g.gain.exponentialRampToValueAtTime(.22, mulai + .02); g.gain.exponentialRampToValueAtTime(.0001, mulai + .32);
+      o.start(mulai); o.stop(mulai + .34);
+    });
+  } catch (e) { /* tanpa bunyi */ }
+}
+
+// ----- Halaman -----
+function renderOrders() {
+  $('pageContent').innerHTML = `<div class="tab-bar" id="orTabs" role="tablist">${OR_TABS.map(([k, l]) => `<button type="button" role="tab" class="tab" data-tab="${k}" onclick="setOrTab('${k}')">${l}</button>`).join('')}</div><div id="orBody"></div>`;
+  muatKontakMember().catch(() => {});
+  return setOrTab(_orTab);
+}
+
+function setOrTab(k) {
+  _orTab = k;
+  document.querySelectorAll('#orTabs .tab').forEach(el => { el.classList.toggle('active', el.dataset.tab === k); el.setAttribute('aria-selected', String(el.dataset.tab === k)); });
+  $('orBody').innerHTML = '';
+  return muatOrTab();
+}
+
+function _orGagal(tab, res) {
+  if (_orTab === tab && $('orBody')) $('orBody').innerHTML = `<div class="card"><div class="empty-state">${escapeHtml((res && res.message) || 'Gagal memuat')}</div></div>`;
+}
+
+function muatOrTab() {
+  const tab = _orTab, gagal = e => _orGagal(tab, { message: apiErrorMessage(e, 'Gagal memuat') });
+  if (tab === 'kartu') return renderKartuToko();
+  if (tab === 'katalog') {
+    return apiCached('getBarang', res => {
+      if (!res || !res.success) { _orGagal(tab, res); return; }
+      setBarangCache(res.data);
+      if (_orTab === tab && $('orBody')) renderKatalog();
+    }).catch(gagal);
+  }
+  return apiCached('getOrders', res => {
+    if (!res || !res.success) { _orGagal(tab, res); return; }
+    _orders = res.data;
+    if (_orTab === tab && $('orBody')) renderPesanan();
+  }).catch(gagal);
+}
+
+// Sesudah pesanan berubah (di sini, oleh pembeli, atau setelah penjualannya tersimpan)
+function segarkanOrders() {
+  cacheStale('getOrders');
+  if ($('orBody') && _orTab === 'pesanan') muatOrTab();
+}
+function cacheStale(fn) { const e = _cacheMap()[cacheKey(fn, [])]; if (e) e.t = 0; }
+
+function umurOrder(s) {
+  const m = Math.max(0, Math.round((Date.now() - new Date(String(s).replace(' ', 'T') + '+08:00').getTime()) / 60000));
+  return m < 1 ? 'baru saja' : m < 60 ? m + ' menit lalu' : m < 1440 ? Math.floor(m / 60) + ' jam lalu' : m < 10080 ? Math.floor(m / 1440) + ' hari lalu' : fmMember.tgl(s);
+}
+
+// Penjualan dari pesanan ini masih di antrean simpan
+function orderAntre(id) { return saveQueue.jobs.some(j => j.kind === 'penjualan' && j.args && j.args[0] && j.args[0].idOrder === id); }
+
+function renderPesanan() {
+  const jalan = ['Baru', 'Diterima', 'Siap'], hitung = s => _orders.filter(o => s === 'Berjalan' ? jalan.indexOf(o.status) !== -1 : o.status === s).length;
+  const list = _orders.filter(o => _orSaring === 'Berjalan' ? jalan.indexOf(o.status) !== -1 : o.status === _orSaring);
+  if (_orSaring === 'Berjalan') list.sort((a, b) => jalan.indexOf(a.status) - jalan.indexOf(b.status) || a.tanggal.localeCompare(b.tanggal));  // yang paling lama menunggu di atas
+  const buka = kartuTokoData().buka;
+  $('orBody').innerHTML = (buka ? '' : `<div class="mb-ingat or-tutup"><span>Pemesanan online sedang <b>ditutup</b>. Pembeli hanya bisa melihat barang.</span>${state.user.role === 'Admin' ? '<button class="btn-sm btn-primary" onclick="setOrTab(\'kartu\')">Atur di Kartu Toko</button>' : ''}</div>`) +
+    `<div class="filter-bar">${['Berjalan'].concat(jalan, 'Selesai', 'Dibatalkan').map(s => `<button class="filter-chip ${_orSaring === s ? 'active' : ''}" onclick="_orSaring = '${s}'; renderPesanan()">${s}${jalan.concat('Berjalan').indexOf(s) !== -1 && hitung(s) ? ' (' + hitung(s) + ')' : ''}</button>`).join('')}</div>` +
+    (list.length ? `<div class="or-grid">${list.map(o => {
+      const antre = orderAntre(o.id);
+      return `<button type="button" class="card or-kartu ${o.status === 'Baru' ? 'baru' : ''}" onclick='bukaOrder(${jsArg(o.id)})'>
+        <span class="or-atas"><b>${escapeHtml(o.namaKontak || o.nama)}</b><span class="badge ${antre ? 'neutral' : OR_BADGE[o.status]}">${antre ? 'Sedang disimpan' : o.status}</span></span>
+        <span class="text-xs text-muted">${escapeHtml(o.nomor)} · ${umurOrder(o.tanggal)} · ${o.cara === 'Antar' ? 'Diantar' : 'Ambil di toko'}</span>
+        <span class="or-isi">${o.items.slice(0, 3).map(i => `<span>${escapeHtml(i.nama)}<i>${fmtNum(i.qty)} ${escapeHtml(i.satuan)}</i></span>`).join('')}${o.items.length > 3 ? `<span class="text-muted">dan ${o.items.length - 3} barang lain</span>` : ''}</span>
+        <span class="or-bawah"><b>${fmtRp(o.total)}</b>${o.status === 'Diterima' || o.status === 'Siap' ? `<span class="text-xs ${o.disetujui ? 'or-setuju' : 'text-muted'}">${o.disetujui ? '✓ Disetujui pembeli' : 'Menunggu persetujuan'}</span>` : o.alasan ? `<span class="text-xs text-muted">${escapeHtml(o.alasan)}</span>` : ''}</span></button>`;
+    }).join('')}</div>` : `<div class="card"><div class="empty-state">${_orders.length ? 'Tidak ada pesanan dengan status ini.' : 'Belum ada pesanan. Bagikan Kartu Toko supaya pelanggan bisa memesan dari HP.'}</div></div>`);
+}
+
+// ----- Buka & ubah satu pesanan -----
+async function bukaOrder(id) {
+  const o = _orders.find(x => x.id === id);
+  if (!o) return;
+  await ensureBarangCache();
+  const sama = _or = {
+    o: o, items: o.items.map(i => Object.assign({}, i, { namaBarang: i.nama })),
+    biaya: o.biaya.map(b => Object.assign({}, b))
+  };
+  if (o.status === 'Baru' && o.cara === 'Antar' && !_or.biaya.length) _or.biaya.push({ nama: 'Ongkir', jumlah: '' });
+  openModal('Pesanan ' + o.nomor, '<div id="orDetail"></div>', { large: true });
+  renderOrderDetail();
+  _or.awal = _orCap();
+  // Stok & kontak terbaru menyusul tanpa menahan jendela
+  Promise.all([refreshBarangCache(), muatKontakMember()]).then(() => { if (_or === sama && $('orItems')) { for (let i = 0; i < _or.items.length; i++) _orKetItem(i); _orKontak(); } }).catch(() => {});
+}
+
+function _orCap() {
+  if (!_or || !$('or_nama')) return '';
+  return JSON.stringify([_or.items.map(i => [i.kode, Number(i.qty), Number(i.harga)]), _or.biaya, $('or_nama').value, $('or_cara').value, $('or_alamat').value]);
+}
+
+function renderOrderDetail() {
+  const o = _or.o, bisa = ['Baru', 'Diterima', 'Siap'].indexOf(o.status) !== -1 && !orderAntre(o.id), wa = o.noHp ? `<a href="#" onclick="_waKirim(_or.o.noHp, 'Halo ' + _or.o.nama + ', tentang pesanan ' + _or.o.nomor + ' di ' + _lkToko().nama + '.'); return false">${escapeHtml(o.noHp)}</a>` : '-';
+  const info = (l, v) => `<div><dt>${l}</dt><dd>${v}</dd></div>`;
+  $('orDetail').innerHTML = `
+    <div class="or-kepala"><dl class="mb-info">${info('Pemesan', '<b>' + escapeHtml(o.nama) + '</b>')}${info('No. WA', wa)}${info('Waktu', fmMember.tgl(o.tanggal) + ' ' + escapeHtml(o.tanggal.slice(11, 16)) + ' (' + umurOrder(o.tanggal) + ')')}
+      ${info('Status', `<span class="badge ${OR_BADGE[o.status]}">${o.status}</span> ${o.disetujui && bisa ? '<span class="or-setuju text-sm">✓ Disetujui pembeli</span>' : ''}`)}
+      ${o.alasan ? info('Alasan', escapeHtml(o.alasan)) : ''}${o.idPenjualan ? info('Penjualan', `<a href="#" onclick='showResi(${jsArg(o.idPenjualan)}); return false'>${escapeHtml(o.idPenjualan)}</a>`) : ''}</dl>
+      ${o.catatan ? `<div class="mb-contoh"><b>Catatan pembeli</b><div>${escapeHtml(o.catatan)}</div></div>` : ''}</div>` +
+    (bisa ? _orFormHtml(o) : _orRincianHtml(o));
+  if (bisa) { renderOrItems(); renderOrBiaya(); _orKontak(); }
+}
+
+function _orRincianHtml(o) {
+  const baris = (a, b, c) => `<div class="total-row ${c || ''}"><span>${a}</span><span class="num">${fmtRp(b)}</span></div>`;
+  return (orderAntre(o.id) ? '<div class="mb-ingat">Penjualan dari pesanan ini sedang disimpan. Lihat Antrean Simpan bila gagal.</div>' : '') +
+    `<div class="totals-box">${o.items.map(i => baris(escapeHtml(i.nama) + ' <small class="text-muted">' + fmtNum(i.qty) + ' ' + escapeHtml(i.satuan) + ' × ' + fmtRp(i.harga) + '</small>', Math.round(i.qty * i.harga))).join('')}
+      ${o.biaya.map(b => baris(escapeHtml(b.nama), b.jumlah)).join('')}${baris('TOTAL', o.total, 'grand')}</div>
+    <div class="modal-footer" style="margin:20px -24px -24px;"><button class="btn-secondary" onclick="closeModal()">Tutup</button></div>`;
+}
+
+function _orFormHtml(o) {
+  const tombol = (cls, aksi, t) => `<button class="${cls}" onclick="${aksi}">${t}</button>`;
+  return `
+    <div class="form-grid">
+      <div class="field"><label for="or_nama">Kontak / member</label><input type="text" id="or_nama" list="or_kontakList" autocomplete="off" value="${escapeHtml(o.namaKontak || o.nama)}" oninput="_orKontak()"><datalist id="or_kontakList"></datalist><div class="text-xs mt-2" id="or_kontakKet"></div></div>
+      <div class="field"><label for="or_cara">Cara terima</label><select id="or_cara" onchange="$('or_alamatKotak').hidden = this.value !== 'Antar'"><option value="Ambil">Ambil di toko</option><option value="Antar" ${o.cara === 'Antar' ? 'selected' : ''}>Diantar</option></select></div>
+      <div class="field full" id="or_alamatKotak" ${o.cara === 'Antar' ? '' : 'hidden'}><label for="or_alamat">Alamat pengantaran</label><textarea id="or_alamat" rows="2">${escapeHtml(o.alamat)}</textarea></div>
+    </div>
+    <h4 class="mb-judul">Barang</h4><div id="orItems"></div><button class="add-item-btn" onclick="tambahOrItem()">+ Tambah barang</button>
+    <h4 class="mb-judul">Biaya lain-lain</h4><div id="orBiaya"></div><button class="add-item-btn" onclick="_or.biaya.push({ nama: '', jumlah: '' }); renderOrBiaya()">+ Tambah biaya</button>
+    <div class="totals-box" id="orTotal" aria-live="polite"></div>
+    <div class="modal-footer or-kaki" style="margin:20px -24px -24px;">
+      ${tombol('btn-secondary or-batal', 'batalkanOrder()', o.status === 'Baru' ? 'Tolak' : 'Batalkan pesanan')}
+      ${o.status === 'Baru' ? tombol('btn-primary', 'terimaOrder()', 'Terima pesanan')
+        : tombol('btn-secondary', 'simpanOrderIni()', 'Simpan perubahan') + (o.disetujui ? '' : tombol('btn-secondary', "statusOrder('setuju')", 'Tandai disetujui')) + tombol('btn-secondary rekap-wa', 'konfirmasiOrder()', 'Kirim lewat WA') +
+          (o.status === 'Diterima' ? tombol('btn-secondary', "statusOrder('siap')", o.cara === 'Antar' ? 'Tandai diantar' : 'Tandai siap diambil') : tombol('btn-secondary', "statusOrder('belumSiap')", 'Belum siap')) +
+          tombol('btn-primary', 'selesaikanOrder()', 'Selesaikan')}
+    </div>`;
+}
+
+// Kontak yang cocok dengan isian nama → { id } | { baru } | {}
+function _orPilihKontak() {
+  const k = kunciNama(($('or_nama') || {}).value);
+  if (!k || k === 'umum' || k === '-') return {};
+  const c = _kontak.data.find(x => kunciNama(x.nama) === k);
+  return c ? (isMember(c) ? { id: c.IDKontak, c: c } : { salah: c }) : { baru: $('or_nama').value.replace(/\s+/g, ' ').trim() };
+}
+function _hpSama(a, b) { const n = v => String(v || '').replace(/\D/g, '').replace(/^(62|0)/, ''); return n(a) === n(b); }
+
+function _orKontak() {
+  const el = $('or_kontakKet');
+  if (!el) return;
+  $('or_kontakList').innerHTML = _kontak.data.filter(isMember).map(c => `<option value="${escapeHtml(c.nama)}">${escapeHtml(c.IDKontak + (c.NoHP ? ' · ' + c.NoHP : ''))}</option>`).join('');
+  const p = _orPilihKontak(), hp = _or.o.noHp;
+  el.innerHTML = p.salah ? `<span class="or-awas">${escapeHtml(p.salah.nama)} bukan pelanggan aktif. Pakai nama lain.</span>`
+    : p.id ? (p.c.NoHP && hp && !_hpSama(p.c.NoHP, hp) ? `<span class="or-awas">${escapeHtml(p.id)} terdaftar dengan No. HP ${escapeHtml(p.c.NoHP)}, berbeda dengan pemesan. Bila bukan orang yang sama, tulis nama lain.</span>` : `Terhubung ke member ${escapeHtml(p.id)}${p.c.NoHP ? '' : '. No. HP akan dilengkapi.'}`)
+    : p.baru ? 'Member baru akan dibuat dengan nama ini.' : 'Tanpa member: pembeli tidak mendapat poin.';
+}
+
+function _orBarang(kode) { return state.barangCache.find(b => String(b.KodeBarang) === String(kode)); }
+// Stok bebas untuk pesanan ini: pesanan yang sudah diterima ikut terhitung di Dipesan
+function _orStok(kode) {
+  const b = _orBarang(kode);
+  if (!b) return 0;
+  const sendiri = _or.o.status === 'Baru' ? 0 : _or.o.items.filter(i => i.kode === kode).reduce((s, i) => s + i.qty, 0);
+  return Math.round((Number(b.StokSekarang || 0) - Math.max(0, Number(b.Dipesan || 0) - sendiri)) * 100) / 100;
+}
+
+function tambahOrItem() {
+  _or.items.push({ kode: '', nama: '', namaBarang: '', satuan: '', qty: 1, harga: 0 });
+  renderOrItems();
+  focusSel('or_bp_' + (_or.items.length - 1));
+}
+
+function renderOrItems() {
+  bpClose();
+  $('orItems').innerHTML = _or.items.map((it, i) => `<div class="item-row or-item">
+      <div class="field item-name"><label>Barang</label>${bpInputHtml('or', i, it)}<div class="text-xs mt-2" id="or_ket_${i}"></div></div>
+      <div class="field"><label for="or_qty_${i}">Jumlah</label><input type="number" step="0.01" min="0.01" id="or_qty_${i}" value="${it.qty}" oninput="updateOrItem(${i}, 'qty', this.value)" onkeydown="if (event.key === 'Enter') { event.preventDefault(); focusSel('or_harga_${i}'); }"></div>
+      <div class="field"><label for="or_harga_${i}">Harga</label><input type="number" step="1" min="0" id="or_harga_${i}" value="${fmtNumPlain(it.harga)}" oninput="updateOrItem(${i}, 'harga', this.value)" onkeydown="if (event.key === 'Enter') { event.preventDefault(); focusSel('or_qty_${i + 1}'); }"></div>
+      <div class="field"><label>Subtotal</label><div class="or-sub num" id="or_sub_${i}"></div></div>
+      <button class="btn-icon" onclick="_or.items.splice(${i}, 1); renderOrItems()" aria-label="Hapus barang">×</button></div>`).join('');
+  _or.items.forEach((it, i) => _orKetItem(i));
+  hitungOrder();
+}
+
+function _orKetItem(i) {
+  const it = _or.items[i], el = $('or_ket_' + i);
+  if (!el) return;
+  const stok = it.kode ? _orStok(it.kode) : 0, ket = [];
+  if (it.kode) ket.push(Number(it.qty) > stok ? `<span class="or-awas">Stok kurang, tersedia ${fmtNum(stok)}</span>` : 'Tersedia ' + fmtNum(stok) + ' ' + escapeHtml(it.satuan));
+  if (it.qtyAwal && Number(it.harga) !== it.hargaAwal) ket.push('harga saat dipesan ' + fmtRp(it.hargaAwal));
+  if (it.qtyAwal && Number(it.qty) !== it.qtyAwal) ket.push('jumlah dipesan ' + fmtNum(it.qtyAwal));
+  el.innerHTML = ket.join(' · ');
+}
+
+function updateOrItem(i, kolom, nilai) {
+  const it = _or.items[i];
+  if (kolom === 'kode') {
+    const b = _orBarang(nilai);
+    if (!b) return;
+    if (_or.items.some((x, n) => n !== i && x.kode === String(b.KodeBarang))) { showToast(b.NamaBarang + ' sudah ada di pesanan. Ubah jumlahnya saja.', 'warning'); bpRestore('or', i); return; }
+    Object.assign(it, { kode: String(b.KodeBarang), nama: b.NamaBarang, namaBarang: b.NamaBarang, satuan: b.Satuan, harga: hargaBerlaku(b, todayStr()), qtyAwal: 0 });
+    $('or_harga_' + i).value = fmtNumPlain(it.harga);
+    bpRestore('or', i);
+  } else it[kolom] = Number(nilai) || 0;
+  _orKetItem(i);
+  hitungOrder();
+}
+
+function renderOrBiaya() {
+  $('orBiaya').innerHTML = _or.biaya.map((b, i) => `<div class="or-biaya"><input type="text" value="${escapeHtml(b.nama)}" placeholder="Nama biaya, mis. Ongkir" aria-label="Nama biaya" oninput="_or.biaya[${i}].nama = this.value">
+    <input type="number" min="0" value="${b.jumlah}" placeholder="Jumlah (Rp)" aria-label="Jumlah biaya" oninput="_or.biaya[${i}].jumlah = this.value === '' ? '' : Number(this.value); hitungOrder()">
+    <button class="btn-icon" onclick="_or.biaya.splice(${i}, 1); renderOrBiaya()" aria-label="Hapus biaya">×</button></div>`).join('') || '<div class="text-sm text-muted">Belum ada biaya tambahan.</div>';
+  hitungOrder();
+}
+
+function hitungOrder() {
+  const barang = _or.items.reduce((s, it, i) => { const n = Math.round((Number(it.qty) || 0) * (Number(it.harga) || 0)); if ($('or_sub_' + i)) $('or_sub_' + i).textContent = fmtRp(n); return s + n; }, 0);
+  const biaya = _or.biaya.reduce((s, b) => s + (Number(b.jumlah) || 0), 0);
+  if (!$('orTotal')) return barang + biaya;
+  const r = (l, v, c) => `<div class="total-row ${c || ''}"><span>${l}</span><span class="num">${fmtRp(v)}</span></div>`;
+  $('orTotal').innerHTML = r('Barang', barang) + r('Biaya lain-lain', biaya) + r('TOTAL', barang + biaya, 'grand') + (barang + biaya !== _or.o.total ? `<div class="text-xs text-muted">Total sebelumnya ${fmtRp(_or.o.total)}</div>` : '');
+  return barang + biaya;
+}
+
+/** Simpan isian pesanan. Return pesanan terbaru, atau null bila gagal / dibatalkan. */
+async function _simpanOrder(paksa) {
+  const o = _or.o, p = _orPilihKontak();
+  if (p.salah) { showToast(p.salah.nama + ' bukan pelanggan aktif. Pakai nama lain.', 'warning'); focusSel('or_nama'); return null; }
+  const items = _or.items.filter(i => i.kode).map(i => ({ kode: i.kode, qty: Number(i.qty), harga: Number(i.harga) }));
+  const res = await api('simpanOrder', {
+    id: o.id, versi: o.versi, items: items, biaya: _or.biaya.filter(b => b.nama || b.jumlah).filter(b => !(b.nama === 'Ongkir' && b.jumlah === '')),
+    cara: $('or_cara').value, alamat: $('or_alamat').value.trim(), idKontak: p.id || '', kontakBaru: p.baru || '', paksa: !!paksa
+  });
+  if (res && res.success) { if (p.baru) { cacheStale('getKontak'); await muatKontakMember(true).catch(() => {}); } return _orBaca(o.id); }
+  if (res && res.kurang && !paksa) return confirm(res.message + '\n\nTetap simpan?') ? _simpanOrder(true) : null;
+  _orTolak(res);
+  return null;
+}
+
+function _orTolak(res) {
+  showToast(res ? res.message : 'Error', 'danger');
+  if (res && res.bentrok) { closeModal(); segarkanOrders(); }
+}
+
+// Ambil daftar terbaru, lalu kembalikan satu pesanan
+async function _orBaca(id) {
+  const res = await apiSilent('getOrders');
+  if (!res || !res.success) { closeModal(); segarkanOrders(); return null; }
+  cacheSet(cacheKey('getOrders', []), res);
+  _orders = res.data;
+  if ($('orBody') && _orTab === 'pesanan') renderPesanan();
+  cekOrderBaru();
+  return _orders.find(x => x.id === id) || null;
+}
+
+// Simpan dulu bila ada yang diubah. Return pesanan terbaru atau null.
+async function _orPastikanTersimpan() { return _orCap() === _or.awal ? _or.o : _simpanOrder(); }
+
+async function terimaOrder() {
+  const o = await _simpanOrder();
+  if (!o) return;
+  showToast('Pesanan diterima. Kirim rinciannya ke pembeli.', 'success');
+  refreshBarangCache();
+  showRekapOrder(o);
+}
+
+async function simpanOrderIni() {
+  const o = await _simpanOrder();
+  if (!o) return;
+  showToast('Perubahan tersimpan', 'success');
+  refreshBarangCache();
+  bukaOrder(o.id);
+}
+
+async function statusOrder(aksi, alasan) {
+  const o = aksi === 'batal' ? _or.o : await _orPastikanTersimpan();
+  if (!o) return;
+  const res = await api('ubahStatusOrder', { id: o.id, versi: o.versi, aksi: aksi, alasan: alasan || '' });
+  if (!res || !res.success) { _orTolak(res); return; }
+  showToast(res.message, 'success');
+  refreshBarangCache();
+  const baru = await _orBaca(o.id);
+  if (!baru) return;
+  if (aksi === 'siap') showRekapOrder(baru);
+  else if (aksi === 'batal') {
+    closeModal();
+    if (baru.noHp && confirm('Kabari pembeli lewat WhatsApp?')) _waKirim(baru.noHp, 'Halo ' + baru.nama + ', mohon maaf, pesanan ' + baru.nomor + ' di ' + _lkToko().nama + ' kami batalkan.\nAlasan: ' + baru.alasan);
+  } else bukaOrder(o.id);
+}
+
+function batalkanOrder() {
+  const alasan = prompt('Alasan pembatalan (akan dilihat pembeli):', _or.o.status === 'Baru' ? 'Stok barang sedang kosong' : '');
+  if (alasan === null) return;
+  if (!alasan.trim()) { showToast('Alasan pembatalan wajib diisi', 'warning'); return; }
+  return statusOrder('batal', alasan.trim());
+}
+
+async function konfirmasiOrder() {
+  const o = await _orPastikanTersimpan();
+  if (o) showRekapOrder(o);
+}
+
+/** Rincian pesanan sebagai gambar, teks WA, dan PDF (alat yang sama dengan rekap piutang). */
+function showRekapOrder(o) {
+  return bukaRekap({
+    jenis: 'Pesanan', nama: o.namaKontak || o.nama, noHp: o.noHp, totalSisa: o.total, status: o.status, cara: o.cara, alamat: o.alamat, disetujui: !!o.disetujui,
+    nomor: o.nomor, link: TOKO_URL + '#p=' + o.kode,
+    nota: [{ id: o.nomor, tanggal: o.tanggal, items: o.items.map(i => ({ nama: i.nama, qty: i.qty, satuan: i.satuan, harga: i.harga, subTotal: Math.round(i.qty * i.harga) })), biaya: o.biaya, total: o.total, sisa: o.total, cicilan: [] }]
+  });
+}
+
+// Buka form Penjualan yang sudah terisi; transaksi & status Selesai ditulis bersama di server
+async function selesaikanOrder() {
+  const o = await _orPastikanTersimpan();
+  if (!o) return;
+  const ongkir = o.biaya.reduce((s, b) => s + b.jumlah, 0);
+  await reopenPenjualan({
+    idOrder: o.id, tanggal: todayStr(), pelanggan: o.namaKontak || '', diskon: 0, biayaLain: ongkir, totalBayar: o.total, metodeBayar: 'Tunai',
+    items: o.items.map(i => ({ kodeBarang: i.kode, namaBarang: i.nama, qty: i.qty, hargaJual: i.harga, subTotal: Math.round(i.qty * i.harga) })),
+    catatan: ['Pesanan ' + o.nomor + (o.namaKontak ? '' : ' (' + o.nama + ')')].concat(o.biaya.map(b => b.nama + ' ' + _rkRp(b.jumlah))).join('; ')
+  });
+}
+
+// Keterangan di atas form Penjualan yang berasal dari pesanan
+function orderInfoForm(idOrder) {
+  const o = _orders.find(x => x.id === idOrder), box = $('pj_poinBox');
+  if (!box) return;
+  const biaya = o ? o.biaya.reduce((s, b) => s + b.jumlah, 0) : 0;
+  box.insertAdjacentHTML('beforebegin', `<div class="mb-contoh"><b>Menyelesaikan pesanan ${escapeHtml(o ? o.nomor : '')}</b><div>Periksa metode bayar dan Total Bayar. Bila belum lunas, kecilkan Total Bayar; sisanya menjadi piutang.</div>
+    ${o && o.cara === 'Antar' && biaya ? `<div class="mt-2">Biaya ${fmtRp(biaya)} dihitung sebagai pemasukan. Bila ongkirnya dibayarkan ke kurir, catat juga di Pengeluaran Lain supaya laba tidak terlihat lebih besar.</div>` : ''}</div>`);
+}
+
+// ===== KATALOG & HARGA =====
+let _ktCari = '';
+function renderKatalog() {
+  $('orBody').innerHTML = `<div class="filter-bar"><input type="search" class="search-input" id="ktCari" value="${escapeHtml(_ktCari)}" placeholder="Cari nama, kode, atau kategori" aria-label="Cari barang" oninput="_ktCari = this.value; renderKatalogTabel()">
+    <a class="btn-secondary or-lihat" href="${TOKO_URL}" target="_blank" rel="noopener">Lihat toko</a></div><div class="card" id="ktTabel"></div>`;
+  renderKatalogTabel();
+}
+
+function _promoBarang(b) {
+  const h = todayStr();
+  if (!(b.HargaPromo > 0)) return null;
+  return b.PromoSelesai && b.PromoSelesai < h ? ['neutral', 'Promo selesai'] : b.PromoMulai && b.PromoMulai > h ? ['info', 'Mulai ' + fmMember.tgl(b.PromoMulai)] : ['success', b.PromoSelesai ? 'Sampai ' + fmMember.tgl(b.PromoSelesai) : 'Berjalan'];
+}
+
+function renderKatalogTabel() {
+  if (!$('ktTabel')) return;
+  const q = _ktCari.toLowerCase(), isAdmin = state.user.role === 'Admin';
+  const list = state.barangCache.filter(b => b.Status === 'Aktif' && (b.NamaBarang + ' ' + b.KodeBarang + ' ' + b.Kategori).toLowerCase().includes(q));
+  $('ktTabel').innerHTML = list.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Barang</th><th class="num">Stok</th><th class="num">Harga jual</th><th class="num">Harga promo</th><th>Di toko online</th><th></th></tr></thead><tbody>${list.map(b => {
+    const p = _promoBarang(b);
+    return `<tr><td class="fw-600"><div class="item-cell">${productThumb(b.KodeBarang, b.NamaBarang, b.GambarUrl)}<span>${escapeHtml(b.NamaBarang)}<div class="text-xs text-muted">${escapeHtml(b.Kategori)} · ${escapeHtml(b.Satuan)}</div></span></div></td>
+      <td class="num">${fmtNum(b.StokSekarang)}${b.Dipesan ? `<div class="text-xs text-muted">dipesan ${fmtNum(b.Dipesan)}</div>` : ''}</td><td class="num fw-600">${b.HargaJual > 0 ? fmtRp(b.HargaJual) : '<span class="or-awas">Belum diisi</span>'}</td>
+      <td class="num">${p ? `${fmtRp(b.HargaPromo)}<div><span class="badge ${p[0]}">${p[1]}</span></div>` : '-'}</td>
+      <td>${b.TampilWeb === false ? '<span class="badge neutral">Disembunyikan</span>' : b.HargaJual > 0 ? '<span class="badge success">Tampil</span>' : '<span class="badge warning">Isi harga dulu</span>'}</td>
+      <td class="row-actions"><button class="btn-sm btn-secondary" onclick='showHargaModal(${jsArg(b.KodeBarang)})'>Ubah harga</button>${isAdmin ? `<button class="btn-icon edit" onclick='editBarang(${jsArg(b.KodeBarang)})' title="Edit barang" aria-label="Edit ${escapeHtml(b.NamaBarang)}">✎</button>` : ''}</td></tr>`;
+  }).join('')}</tbody></table></div>` : '<div class="empty-state">Barang tidak ditemukan</div>';
+}
+
+function showHargaModal(kode) {
+  const b = _orBarang(kode);
+  if (!b) return;
+  openModal('Ubah Harga', `<div class="item-cell mb-3">${productThumb(b.KodeBarang, b.NamaBarang, b.GambarUrl)}<span class="fw-600">${escapeHtml(b.NamaBarang)}</span></div>
+    <div class="form-grid" oninput="_contohHarga()">
+      <div class="field full"><label for="hg_jual">Harga jual per ${escapeHtml(b.Satuan || 'satuan')} *</label><input type="number" id="hg_jual" min="1" value="${b.HargaJual || ''}"></div>
+      <div class="field full"><label for="hg_promo">Harga promo (kosong = tanpa promo)</label><input type="number" id="hg_promo" min="0" value="${b.HargaPromo || ''}"></div>
+      <div class="field"><label for="hg_mulai">Promo mulai (kosong = sekarang)</label><input type="date" id="hg_mulai" value="${b.PromoMulai || ''}"></div>
+      <div class="field"><label for="hg_selesai">Promo selesai (kosong = terus)</label><input type="date" id="hg_selesai" value="${b.PromoSelesai || ''}"></div>
+    </div><div class="mb-contoh" id="hg_contoh" aria-live="polite"></div>
+    <div class="modal-footer" style="margin:20px -24px -24px;"><button class="btn-secondary" onclick="closeModal()">Batal</button><button class="btn-primary" onclick='simpanHarga(${jsArg(b.KodeBarang)})'>Simpan Harga</button></div>`, { small: true });
+  _contohHarga();
+}
+
+function _contohHarga() {
+  const n = Number($('hg_jual').value) || 0, p = Number($('hg_promo').value) || 0;
+  $('hg_contoh').innerHTML = p && p >= n ? '<span class="or-awas">Harga promo harus lebih rendah dari harga jual.</span>'
+    : p ? `Pembeli melihat <b>${fmtRp(p)}</b> <s>${fmtRp(n)}</s>, hemat ${Math.round((1 - p / n) * 100)}%. Harga ini juga terisi otomatis di form Penjualan selama promo.` : 'Harga ini tampil di toko online dan terisi otomatis di form Penjualan. Berlaku sampai Anda menggantinya.';
+}
+
+async function simpanHarga(kode) {
+  const res = await api('updateHargaBarang', kode, { hargaJual: Number($('hg_jual').value), hargaPromo: Number($('hg_promo').value) || 0, promoMulai: $('hg_mulai').value, promoSelesai: $('hg_selesai').value });
+  showToast(res ? res.message : 'Error', res && res.success ? 'success' : 'danger');
+  if (!res || !res.success) return;
+  const isi = list => (list || []).forEach(b => { if (String(b.KodeBarang) === String(kode)) Object.assign(b, res.harga); });
+  isi(state.barangCache);
+  cachePatch(cacheKey('getBarang', []), v => isi(v.data));
+  closeModal();
+  if ($('ktTabel')) renderKatalogTabel();
+  if ($('barangBody')) filterBarang();
+}
+
+// ===== KARTU TOKO =====
+function kartuTokoData() {
+  const s = state.settings || {};
+  let k = {};
+  try { k = JSON.parse(s.kartuToko || '{}') || {}; } catch (e) { k = {}; }
+  const t = _lkToko(), hp = String(k.wa || s.teleponToko || '').replace(/[^\d+]/g, '');
+  return Object.assign({ slogan: '', jamBuka: '', maps: '', instagram: '', facebook: '', tiktok: '' }, k, {
+    nama: t.nama, alamat: /^isi /i.test(String(s.alamatToko || '')) ? '' : String(s.alamatToko || '').trim(), email: /^isi /i.test(String(s.emailToko || '')) ? '' : String(s.emailToko || '').trim(),
+    wa: /^8/.test(hp) ? '0' + hp : hp, buka: k.buka === true
+  });
+}
+function _namaMedsos(u) { const m = String(u || '').replace(/[?#].*$/, '').replace(/\/+$/, '').split('/').pop(); return m ? '@' + m.replace(/^@/, '') : ''; }
+
+function renderKartuToko() {
+  const k = kartuTokoData(), isAdmin = state.user.role === 'Admin';
+  if ($('orBody').contains(document.activeElement)) return;
+  const f = (id, label, v, ph, tipe) => `<div class="field"><label for="kt_${id}">${label}</label><input type="${tipe || 'text'}" id="kt_${id}" value="${escapeHtml(v || '')}" placeholder="${ph || ''}"></div>`;
+  $('orBody').innerHTML = `<div class="kt-tata"><div class="card">
+      <canvas id="ktCanvas" class="kt-canvas" role="img" aria-label="Kartu toko ${escapeHtml(k.nama)}"></canvas>
+      <div class="rekap-aksi mt-3"><button class="btn-primary" id="ktBagikan" onclick="bagikanKartuToko()" hidden>Bagikan</button>
+        <button class="btn-secondary rekap-wa" onclick="_waKirim('', teksKartuToko())">Kirim WA</button><button class="btn-secondary" onclick="unduhKartuToko()">Unduh gambar</button>
+        <button class="btn-secondary" onclick="cetakKartuToko()">Cetak</button><button class="btn-secondary" onclick="salinLinkToko()">Salin link</button></div>
+      <p class="text-sm text-muted mt-2">QR membuka toko online: <a href="${TOKO_URL}" target="_blank" rel="noopener">${TOKO_URL.replace('https://', '')}</a></p></div>
+    <div class="card">${isAdmin ? `<h3>Pemesanan online</h3><label class="kt-buka"><input type="checkbox" id="kt_buka" ${k.buka ? 'checked' : ''} onchange="simpanKartuToko()"> <span><b>Terima pesanan online</b><small>Bila dimatikan, pembeli tetap bisa melihat barang dan harga.</small></span></label>
+      <h3 class="mt-4">Isi kartu</h3><p class="text-sm text-muted mb-3">Nama, alamat, dan email diambil dari menu Pengaturan.</p>
+      <div class="form-grid"><div class="field full"><label for="kt_slogan">Slogan</label><input type="text" id="kt_slogan" maxlength="70" value="${escapeHtml(k.slogan)}" placeholder="contoh: Kebutuhan harian, harga bersahabat"></div>
+        ${f('wa', 'No. WhatsApp toko', k.wa, '0812…', 'tel')}${f('jamBuka', 'Jam buka', k.jamBuka, 'contoh: Setiap hari 08.00–21.00')}
+        ${f('maps', 'Link Google Maps', k.maps, 'https://maps.app.goo.gl/…', 'url')}${f('instagram', 'Link Instagram', k.instagram, 'https://instagram.com/…', 'url')}
+        ${f('facebook', 'Link Facebook', k.facebook, 'https://facebook.com/…', 'url')}${f('tiktok', 'Link TikTok', k.tiktok, 'https://tiktok.com/@…', 'url')}</div>
+      <button class="btn-primary mt-3" onclick="simpanKartuToko()">Simpan Kartu Toko</button>`
+      : `<h3>Pemesanan online</h3><p>${k.buka ? 'Sedang <b>dibuka</b>.' : 'Sedang <b>ditutup</b>.'}</p><p class="text-sm text-muted mt-2">Isi kartu dan pemesanan diatur oleh Admin.</p>`}</div></div>`;
+  return gambarKartuToko();
+}
+
+async function simpanKartuToko() {
+  const v = id => $('kt_' + id).value.trim(), d = { buka: $('kt_buka').checked, slogan: v('slogan'), wa: v('wa'), jamBuka: v('jamBuka') };
+  for (const id of ['maps', 'instagram', 'facebook', 'tiktok']) {
+    d[id] = v(id);
+    if (d[id] && !/^https:\/\/[^\s"'<>]+$/.test(d[id])) { showToast('Link harus diawali https://', 'warning'); $('kt_buka').checked = kartuTokoData().buka; focusSel('kt_' + id); return; }
+  }
+  if (d.wa && !/^(\+?62|0)8\d{7,12}$/.test(d.wa.replace(/[\s.-]/g, ''))) { showToast('No. WhatsApp tidak valid. Contoh: 081234567890', 'warning'); $('kt_buka').checked = kartuTokoData().buka; focusSel('kt_wa'); return; }
+  const data = { kartuToko: JSON.stringify(d) }, res = await api('updateSettings', data);
+  if (!res || !res.success) { showToast(res ? res.message : 'Error', 'danger'); $('kt_buka').checked = kartuTokoData().buka; return; }
+  const dulu = kartuTokoData().buka;
+  state.settings = Object.assign({}, state.settings || {}, data);
+  showToast(dulu !== d.buka ? (d.buka ? 'Toko online dibuka' : 'Pemesanan online ditutup') : 'Kartu Toko tersimpan', 'success');
+  gambarKartuToko();
+}
+
+// ----- Gambar kartu: 1011 × 638 (dilukis 2×), gaya sama dengan kartu member -----
+async function gambarKartuToko() {
+  const cv = $('ktCanvas');
+  if (!cv) return;
+  const [ikon, tulisan] = await Promise.all([_rkMuatGambar(fmMember.logoIkon), _rkMuatGambar(fmMember.logoTulisan)]);
+  if (document.fonts && document.fonts.load) await Promise.all([500, 600, 700, 800].map(t => document.fonts.load(t + ' 30px "Plus Jakarta Sans"'))).catch(() => {});
+  if (cv !== $('ktCanvas')) return;
+  const k = kartuTokoData(), W = 1011, H = 638, x = cv.getContext('2d');
+  cv.width = W * 2; cv.height = H * 2;
+  x.scale(2, 2);
+  const font = (px, t) => { x.font = (t || 600) + ' ' + px + "px 'Plus Jakarta Sans', sans-serif"; };
+  const bulat = (cx, cy, r) => { x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); };
+  // Teks dibungkus maksimal n baris; sisanya dipotong dengan elipsis
+  const bungkus = (t, maks, n) => {
+    const b = [''];
+    String(t).split(/\s+/).forEach(w => { const c = (b[b.length - 1] + ' ' + w).trim(); if (b[b.length - 1] && x.measureText(c).width > maks) b.push(w); else b[b.length - 1] = c; });
+    if (b.length > n) { b.length = n; while (x.measureText(b[n - 1] + '…').width > maks) b[n - 1] = b[n - 1].slice(0, -1); b[n - 1] += '…'; }
+    return b;
+  };
+  const latar = x.createLinearGradient(0, 0, W, H);
+  latar.addColorStop(0, '#16264d'); latar.addColorStop(.58, '#0f1b33'); latar.addColorStop(1, '#0a1326');
+  x.fillStyle = latar; x.fillRect(0, 0, W, H);
+  const oranye = x.createLinearGradient(620, 0, W, 330);
+  oranye.addColorStop(0, '#f26522'); oranye.addColorStop(1, '#ff8a4c');
+  bulat(960, -70, 394); x.fillStyle = oranye; x.fill();
+  bulat(960, -70, 444); x.strokeStyle = 'rgba(255,255,255,.28)'; x.lineWidth = 3; x.stroke();
+  const tinggi = 116, lebarIkon = tinggi * ikon.width / ikon.height, lebarTulisan = 354, tinggiTulisan = lebarTulisan * tulisan.height / tulisan.width;
+  x.drawImage(ikon, 55, 48, lebarIkon, tinggi);
+  x.drawImage(tulisan, 55 + lebarIkon + 20, 48 + (tinggi - tinggiTulisan) / 2 + 9, lebarTulisan, tinggiTulisan);
+
+  x.textBaseline = 'alphabetic'; x.fillStyle = '#fff';
+  let y = 246;
+  font(37, 800);
+  // Dua baris dibuat hampir sama panjang supaya tidak menyisakan satu kata
+  const slogan = k.slogan || 'Belanja kebutuhan harian dari HP Anda';
+  let lebarSlogan = 545;
+  if (bungkus(slogan, 545, 9).length === 2) while (lebarSlogan > 200 && bungkus(slogan, lebarSlogan - 10, 9).length === 2) lebarSlogan -= 10;
+  bungkus(slogan, lebarSlogan, 2).forEach(b => { x.fillText(b, 55, y); y += 45; });
+  const isi = [[k.wa, 'wa'], [k.alamat, 'peta'], [k.jamBuka, 'jam'], [k.email, 'surat'], [[k.instagram, k.tiktok, k.facebook].filter(Boolean).slice(0, 2).map(_namaMedsos).join('  ·  '), 'medsos']].filter(i => i[0]);
+  const GARIS = {
+    wa: 'M20.5 11.7a8.3 8.3 0 0 1-12.3 7.3L3.500 20.500 5 16a8.300 8.300 0 1 1 15.500-4.300z', peta: 'M12 21s7-6.200 7-11.500a7 7 0 0 0-14 0C5 14.800 12 21 12 21zM12 12a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z',
+    jam: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2', surat: 'M4 5h16v14H4zM4 7l8 6 8-6', medsos: 'M7 3h10a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4zM12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z'
+  };
+  font(25, 600);
+  const baris = isi.map(i => bungkus(i[0], 505, i[1] === 'peta' ? 2 : 1)), jml = baris.reduce((s, b) => s + b.length, 0);
+  const jarak = Math.min(46, (H - 40 - y) / (jml || 1));
+  y = Math.max(y + 14, H - 52 - (jml - 1) * jarak);
+  isi.forEach((i, n) => {
+    x.save(); x.translate(55, y - 21); x.scale(1.08, 1.08); x.strokeStyle = '#ff8a4c'; x.lineWidth = 2; x.lineCap = x.lineJoin = 'round'; x.stroke(new Path2D(GARIS[i[1]])); x.restore();
+    x.fillStyle = '#e7ecf7';
+    baris[n].forEach(b => { x.fillText(b, 95, y); y += jarak; });
+  });
+
+  const qr = qrMatriks(TOKO_URL), m = Math.floor(292 / (qr.length + 8)), lebar = m * (qr.length + 8), kx = W - 55 - lebar, ky = H - 48 - lebar - 44, r = 24, t = lebar + 44;
+  x.beginPath(); x.moveTo(kx + r, ky); x.arcTo(kx + lebar, ky, kx + lebar, ky + t, r); x.arcTo(kx + lebar, ky + t, kx, ky + t, r); x.arcTo(kx, ky + t, kx, ky, r); x.arcTo(kx, ky, kx + lebar, ky, r); x.closePath();
+  x.fillStyle = '#fff'; x.fill(); x.fillStyle = '#0f1b33';
+  qr.forEach((b, a) => b.forEach((on, c) => { if (on) x.fillRect(kx + (c + 4) * m, ky + (a + 4) * m, m, m); }));
+  font(26, 800); x.textAlign = 'center'; x.fillText('Scan untuk belanja', kx + lebar / 2, ky + lebar + 20); x.textAlign = 'left';
+  cv.toBlob(b => { _ktBlob = b; const f = _ktFile(); if ($('ktBagikan')) $('ktBagikan').hidden = !(f && navigator.canShare && navigator.canShare({ files: [f] })); }, 'image/png');
+}
+let _ktBlob = null;
+function _ktFile() { return _ktBlob && new File([_ktBlob], 'Kartu-Toko-' + kartuTokoData().nama.replace(/[^\w]+/g, '-') + '.png', { type: 'image/png' }); }
+
+function teksKartuToko() {
+  const k = kartuTokoData();
+  return ['*' + k.nama + '*', k.slogan, '', k.alamat && 'Alamat: ' + k.alamat, k.wa && 'WhatsApp: ' + k.wa, k.jamBuka && 'Buka: ' + k.jamBuka, k.maps && 'Peta: ' + k.maps, '', (k.buka ? 'Lihat barang, harga, dan pesan di sini:' : 'Lihat barang dan harga di sini:'), TOKO_URL]
+    .filter((v, i, a) => v || (v === '' && a[i - 1])).join('\n');
+}
+async function bagikanKartuToko() {
+  try { await navigator.share({ files: [_ktFile()], text: teksKartuToko() }); } catch (e) { if (e.name !== 'AbortError') showToast('Tidak bisa dibagikan, pakai Unduh gambar', 'warning'); }
+}
+function unduhKartuToko() {
+  const f = _ktFile();
+  if (!f) { showToast('Gambar masih disiapkan, coba lagi sebentar', 'warning'); return; }
+  const a = document.createElement('a'), url = URL.createObjectURL(f);
+  a.href = url; a.download = f.name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+async function salinLinkToko() {
+  try { await navigator.clipboard.writeText(TOKO_URL); showToast('Link toko disalin', 'success'); } catch (e) { prompt('Salin link toko:', TOKO_URL); }
+}
+function cetakKartuToko() {
+  const win = window.open('', '_blank');
+  if (!win) { showToast('Izinkan pop-up untuk mencetak', 'warning'); return; }
+  win.document.write(`<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Kartu Toko</title><style>@page{margin:12mm}body{margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact;display:grid;grid-template-columns:90mm 90mm;gap:4mm}img{width:90mm;display:block;border-radius:2mm}</style></head><body>${`<img src="${$('ktCanvas').toDataURL('image/png')}" alt="">`.repeat(8)}</body></html>`);
+  win.document.close();
+  setTimeout(() => { win.focus(); win.print(); }, 500);
+}
+</script>

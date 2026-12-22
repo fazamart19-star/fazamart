@@ -260,6 +260,9 @@ function deleteKontak(token, idKontak) {
     if (_rekapKontak()[_kunciNama(semua[i].Nama)] || _poinSemua()[_kunciNama(semua[i].Nama)]) {
       return { success: false, message: 'Kontak ini punya riwayat transaksi. Ubah statusnya jadi Nonaktif, atau gabungkan ke kontak lain.' };
     }
+    if (_semuaOrder().some(o => o.idKontak === String(idKontak) && ['Baru', 'Diterima', 'Siap'].indexOf(o.status) !== -1)) {
+      return { success: false, message: 'Kontak ini masih punya pesanan yang berjalan di menu Orders.' };
+    }
     if (semua[i].Foto) trashGambarFile_(semua[i].Foto);
     sheet.deleteRow(i + 2);
     logActivity(auth.user.username, 'DELETE_KONTAK', idKontak + ' - ' + semua[i].Nama);
@@ -301,6 +304,7 @@ function gabungKontak(token, namaSumber, idTujuan, pilih) {
       .filter((v, i, a) => v && a.indexOf(v) === i).join('; ');
 
     _gantiNamaTransaksi(namaSumber, String(tujuan.Nama));
+    if (sumber) _pindahKontakOrder(sumber.IDKontak, String(tujuan.IDKontak));
     const rowVals = values[t + 1].map((v, c) => headers[c] === 'Nama' ? _teksSel(v) : v);
     _tulisKolomBaris(sheet, t + 2, headers, rowVals, {
       Jenis: String(tujuan.Jenis) === jenisSumber ? jenisSumber : 'Keduanya',

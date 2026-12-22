@@ -36,8 +36,8 @@ self.addEventListener('fetch', event => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;  // API, font, Drive: biarkan browser
 
-  // Halaman kartu member: selalu dari jaringan. Jangan sampai tersimpan sebagai './' (halaman aplikasi).
-  if (/\/member\.html$/.test(url.pathname)) return;
+  // Halaman publik (kartu member, toko): selalu dari jaringan. Jangan sampai tersimpan sebagai './' (halaman aplikasi).
+  if (/\/(member|toko)\.html$/.test(url.pathname)) return;
 
   if (req.mode === 'navigate') {
     event.respondWith(

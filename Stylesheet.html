@@ -1868,4 +1868,25 @@ button.mb-hd:disabled .mb-gbr, .mb-hd.mati .mb-gbr { opacity: .5; filter: graysc
 @media (max-width: 768px) { .mb-detail, .mb-atas { grid-template-columns: minmax(0, 1fr); gap: 16px; } .mb-hadiah { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } }
 @media (max-width: 480px) { .tk-konfirmasi { grid-template-columns: minmax(0, 1fr); } .tk-konfirmasi .mb-gbr { aspect-ratio: 1.8; } }
 .kontak-tabel th, .kontak-tabel td { padding-left: 9px; padding-right: 9px; } .kontak-tabel td:not(:first-child) { white-space: nowrap; } .kontak-tabel .row-actions { gap: 4px; } .kontak-tabel .btn-sm { padding: 6px 9px; }
+
+/* ===== ORDERS & KARTU TOKO ===== */
+.nav-angka { margin-left: auto; background: #f26522; color: #fff; border-radius: 20px; min-width: 21px; padding: 0 6px; font-size: 11.5px; line-height: 20px; text-align: center; }
+.nav-angka[hidden] { display: none; } .nav-link.active .nav-angka { background: #fff; color: var(--brand-dark); }
+.or-tutup { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.or-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+.or-kartu { display: flex; flex-direction: column; gap: 4px; text-align: left; margin: 0; width: 100%; cursor: pointer; font: inherit; color: inherit; }
+.or-kartu:hover { border-color: var(--brand); } .or-kartu.baru { border-color: var(--brand); background: #fffaf6; }
+.or-atas, .or-bawah { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; } .or-atas b { font-size: 15.5px; overflow-wrap: anywhere; }
+.or-isi { display: grid; gap: 3px; margin: 8px 0; font-size: 13px; } .or-isi > span { display: flex; justify-content: space-between; gap: 10px; } .or-isi i { font-style: normal; color: var(--text-muted); white-space: nowrap; }
+.or-bawah { margin-top: auto; align-items: center; } .or-bawah b { font-size: 17px; font-weight: 800; }
+.or-setuju { color: var(--success); font-weight: 700; } .or-awas { color: var(--danger); font-weight: 600; }
+.or-kepala { margin-bottom: 18px; } .or-item { align-items: start; } .or-item .btn-icon { margin-top: 20px; } .or-sub { padding: 8px 0; font-weight: 700; white-space: nowrap; }
+.or-biaya { display: grid; grid-template-columns: 1fr minmax(110px, 180px) auto; gap: 8px; margin-bottom: 8px; }
+.or-biaya input { min-width: 0; border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 9px 11px; background: var(--surface); color: var(--text); }
+.or-kaki { flex-wrap: wrap; } .or-batal { margin-right: auto; color: var(--danger); } .or-lihat { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+.kt-tata { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; } .kt-canvas { display: block; width: 100%; aspect-ratio: 1011 / 638; border-radius: 18px; background: #0f1b33; }
+.field label.kt-buka, .kt-buka { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; text-transform: none; letter-spacing: 0; font-size: 14px; color: var(--text); font-weight: 500; margin: 8px 0; }
+.kt-buka input, .field .kt-buka input { width: 19px; height: 19px; flex: none; margin: 1px 0 0; accent-color: var(--brand); } .kt-buka small { display: block; color: var(--text-muted); font-weight: 400; }
+@media (max-width: 900px) { .kt-tata { grid-template-columns: 1fr; } }
+@media (max-width: 640px) { .or-kaki .btn-primary { order: -1; width: 100%; } .or-kaki button { flex: 1 1 45%; } .or-batal { margin-right: 0; } }
 </style>

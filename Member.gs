@@ -11,7 +11,7 @@
  * Dicocokkan lewat nama (_kunciNama) seperti transaksi lain, sehingga edit / hapus nota,
  * ganti nama, dan gabung kontak otomatis benar.
  *
- * getMember() adalah satu-satunya fungsi baca tanpa login (halaman QR). Jangan pernah
+ * getMember() dibaca tanpa login (halaman QR), seperti fungsi publik di Orders.gs. Jangan pernah
  * menambahkan alamat, catatan, No. HP penuh, hutang, atau HPP ke hasilnya.
  * ============================================================
  */
@@ -129,6 +129,7 @@ function _konfigPoin() {
 }
 
 function _buangKonfigPoin() {
+  _buangToko();  // promo poin juga tampil di toko online
   try { CacheService.getScriptCache().remove(_KUNCI_KONFIG_POIN); } catch (e) { /* kedaluwarsa sendiri */ }
 }
 
@@ -321,6 +322,25 @@ function _semuaHadiah() {
   return getAllData(SHEETS.HADIAH).map(_hadiahBaris).sort((a, b) => a.poin - b.poin || a.nama.localeCompare(b.nama));
 }
 
+/** Promo poin & aturan belanja dengan poin untuk halaman publik (kartu member dan toko). */
+function _promoPublik(settings) {
+  const peng = _pengaturanPoin(settings);
+  const hariIni = formatDate(new Date());
+  const namaBarang = {};
+  getAllData(SHEETS.BARANG).forEach(b => { namaBarang[String(b.KodeBarang).trim()] = String(b.NamaBarang); });
+  const uraiDaftar = a => a.cakupan === 'barang' ? a.daftar.map(k => namaBarang[k]).filter(Boolean) : a.daftar;
+  return {
+    promo: getAllData(SHEETS.PROMO_POIN).map(_promoBaris)
+      .filter(p => p.status === 'Aktif' && (!p.selesai || p.selesai >= hariIni) && (!p.mulai || p.mulai <= hariIni))
+      .map(p => ({
+        nama: p.nama, selesai: p.selesai, dasar: p.dasar, minimal: p.minimal, kelipatan: p.kelipatan, poin: p.poin,
+        masaHari: p.masaHari, cakupan: p.cakupan, daftar: uraiDaftar(p)
+      })),
+    belanja: peng.nilai > 0
+      ? { nilai: peng.nilai, minimal: peng.minimal, cakupan: peng.cakupan, daftar: uraiDaftar(peng) } : null
+  };
+}
+
 /** PUBLIK (tanpa login): isi halaman yang terbuka saat QR kartu discan. */
 function getMember(kode) {
   const tolak = { success: false, message: 'Kartu ini tidak dikenali atau sudah tidak berlaku. Silakan hubungi toko.' };
@@ -330,13 +350,8 @@ function getMember(kode) {
     const c = _cariKode(kode);
     if (!c || !_isMember(c)) return tolak;
     const s = getSettings();
-    const peng = _pengaturanPoin(s);
-    const hariIni = formatDate(new Date());
-    const namaBarang = {};
-    getAllData(SHEETS.BARANG).forEach(b => { namaBarang[String(b.KodeBarang).trim()] = String(b.NamaBarang); });
     const poin = _saldoPoin(c.Nama);
-    const uraiDaftar = a => a.cakupan === 'barang' ? a.daftar.map(k => namaBarang[k]).filter(Boolean) : a.daftar;
-    return {
+    return Object.assign({
       success: true,
       toko: { nama: String(s.namaToko || 'Faza Mart'), alamat: String(s.alamatToko || ''), telepon: String(s.teleponToko || '') },
       member: {
@@ -347,15 +362,9 @@ function getMember(kode) {
       hadiah: _semuaHadiah().filter(h => h.status === 'Aktif').map(h => ({
         nama: h.nama, poin: h.poin, ada: h.stok > 0, spesifikasi: h.spesifikasi, keterangan: h.keterangan, gambarUrl: h.gambarUrl
       })),
-      promo: getAllData(SHEETS.PROMO_POIN).map(_promoBaris)
-        .filter(p => p.status === 'Aktif' && (!p.selesai || p.selesai >= hariIni) && (!p.mulai || p.mulai <= hariIni))
-        .map(p => ({
-          nama: p.nama, selesai: p.selesai, dasar: p.dasar, minimal: p.minimal, kelipatan: p.kelipatan, poin: p.poin,
-          masaHari: p.masaHari, cakupan: p.cakupan, daftar: uraiDaftar(p)
-        })),
-      belanja: peng.nilai > 0
-        ? { nilai: peng.nilai, minimal: peng.minimal, cakupan: peng.cakupan, daftar: uraiDaftar(peng) } : null
-    };
+      pesanan: _ordersPublik(_semuaOrder().filter(o => o.idKontak === String(c.IDKontak)).reverse().slice(0, 10)),
+      tokoBuka: _kartuToko(s).buka
+    }, _promoPublik(s));
   });
 }
 
