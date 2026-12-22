@@ -168,7 +168,7 @@ function renderKartuMember() {
   const info = (l, v) => v ? `<div><dt>${l}</dt><dd>${v}</dd></div>` : '';
   box.innerHTML = `<div class="mb-detail">
     <div>
-      ${fmMember.kartu({ nama: c.nama, nomor: c.IDKontak, fotoUrl: c.FotoUrl, sejak: c.Sejak }, saldo, MEMBER_URL + c.KodeMember, _lkLogo(), state.settings.namaToko)}
+      ${fmMember.kartu({ nama: c.nama, nomor: c.IDKontak, fotoUrl: c.FotoUrl, sejak: c.Sejak }, saldo, MEMBER_URL + c.KodeMember)}
       <button class="btn-primary mb-utama" onclick='showTukarHadiah(${id}, "${_km.cara}")' ${d ? '' : 'disabled'}>Tukar Hadiah</button>
       <div class="mb-aksi">
         <button class="btn-secondary btn-sm" onclick="kirimKartuWa()">Kirim WA</button>
@@ -212,7 +212,7 @@ function kirimKartuWa() {
 async function _kartuCanvas() {
   const c = _km.c, W = 1011, H = 638;
   const f = c.FotoUrl ? await apiSilent('getFotoKontak', c.IDKontak).catch(() => null) : null;
-  const [logo, foto] = await Promise.all([_rkMuatGambar(_lkLogo()), _rkMuatGambar(f && f.dataUrl)]);
+  const [ikon, tulisan, foto] = await Promise.all([_rkMuatGambar(fmMember.logoIkon), _rkMuatGambar(fmMember.logoTulisan), _rkMuatGambar(f && f.dataUrl)]);
   if (document.fonts && document.fonts.ready) await document.fonts.ready;
   const cv = document.createElement('canvas');
   cv.width = W; cv.height = H;
@@ -230,10 +230,15 @@ async function _kartuCanvas() {
   bulat(960, -70, 394); x.fillStyle = oranye; x.fill();
   bulat(960, -70, 444); x.strokeStyle = 'rgba(255,255,255,.28)'; x.lineWidth = 3.5; x.stroke();
 
-  if (logo) { x.save(); kotak(55, 48, 96, 96, 24); x.clip(); x.fillStyle = '#fff'; x.fillRect(55, 48, 96, 96); isi(x, logo, 55, 48, 96); x.restore(); }
-  x.textBaseline = 'alphabetic'; x.fillStyle = '#fff'; font(41);
-  x.fillText(state.settings.namaToko || 'Faza Mart', 175, 95, 400);
-  x.fillStyle = '#ffb48c'; font(22, 700); x.fillText('KARTU MEMBER', 175, 130);
+  // Logo: ikon keranjang, tulisan FAZA MART, lalu "KARTU MEMBER" (susunan sama dengan .km-atas)
+  const tinggi = 121, lebarIkon = tinggi * ikon.width / ikon.height, kiri = 55 + lebarIkon + 26;
+  const tinggiTulisan = 303 * tulisan.height / tulisan.width, atas = 48 + (tinggi - tinggiTulisan - 36) / 2;
+  x.drawImage(ikon, 55, 48, lebarIkon, tinggi);
+  x.drawImage(tulisan, kiri, atas, 303, tinggiTulisan);
+  x.textBaseline = 'alphabetic'; x.fillStyle = '#ffb48c'; font(23, 700);
+  if ('letterSpacing' in x) x.letterSpacing = '5px';
+  x.fillText('KARTU MEMBER', kiri, atas + tinggiTulisan + 34);
+  if ('letterSpacing' in x) x.letterSpacing = '0px';
 
   bulat(141, 319, 86); x.fillStyle = '#f26522'; x.fill();
   x.save(); bulat(141, 319, 79); x.fillStyle = '#24365f'; x.fill(); x.clip();

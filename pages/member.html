@@ -99,7 +99,7 @@
   function tampil() {
     var m = data.member, url = location.href.split('#')[0] + location.hash, html = '';
     document.title = m.nama + ' — Member ' + data.toko.nama;
-    $('atas').innerHTML = F.kartu(m, data.saldo, url, 'assets/icons/icon-192.png', data.toko.nama);
+    $('atas').innerHTML = F.kartu(m, data.saldo, url);
 
     // Link ke aplikasi hanya muncul di perangkat staf yang sedang login
     var staf = null;
