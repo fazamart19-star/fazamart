@@ -11,6 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | File | Role |
 |---|---|
 | [Code.gs](Code.gs) | Backend: all server-side logic — auth, CRUD for every entity, FIFO inventory, dashboard aggregation |
+| [Insight.gs](Insight.gs) | Dashboard insight (baca saja): tagihan > 30 hari, margin, stok macet, pelanggan hilang, target/proyeksi, daftar belanja, perkiraan kas — dipanggil `_getDashboard` sebagai `data.insight` |
 | [Kontak.gs](Kontak.gs) | Pelanggan & pemasok: sheet `Kontak`, rekap per nama, ganti nama / gabung / impor |
 | [Api.gs](Api.gs) | Web App entry points: `doPost` (JSON API for GitHub Pages, whitelist `_apiFns()`) and `doGet` (`?health=1` JSON, otherwise the HtmlService app) |
 | [ApiClient.html](ApiClient.html) | Client bridge `serverApi.call(fn, ...args)`: `fetch` to `/exec` when `window.FM_CONFIG.apiUrl` is set (Pages), else `google.script.run` (old link) |

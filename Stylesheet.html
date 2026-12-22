@@ -1611,4 +1611,26 @@ tr.grup-anak > td:first-child, div.grup-anak > .cek-input-row > div:first-child 
 .rekap-wa { color: #15803d; }
 .rekap-pratinjau { text-align: center; }
 .rekap-pratinjau canvas { width: 100%; max-width: 480px; height: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+/* Dashboard: perlu tindakan, tab, proyeksi */
+.dash-perlu, .dash-aman { margin-bottom: 18px; }
+.dash-alerts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 10px; }
+.dash-alert { display: flex; justify-content: space-between; align-items: center; gap: 10px; text-align: left; font: inherit; font-size: 13px; color: inherit; padding: 11px 14px; border: 1px solid transparent; border-radius: var(--radius); cursor: pointer; }
+.dash-alert.danger { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+.dash-alert.warn { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+.dash-alert:hover { filter: brightness(.97); }
+.dash-delta { font-weight: 700; margin-top: 3px; }
+.dash-delta.naik { color: #15803d; }
+.dash-delta.turun { color: #b91c1c; }
+.dash-tabs { margin: 18px 0; max-width: 100%; overflow-x: auto; scroll-margin-top: 80px; }
+#dashTabBody > .dash-card, #dashTabBody > .dash-cols { margin-top: 0; margin-bottom: 18px; }
+.dash-scroll { max-height: 380px; overflow: auto; }
+.dash-scroll td.num, .dash-scroll th, .dash-scroll .btn-sm, .dash-scroll .pill { white-space: nowrap; }
+.dash-scroll .dt th, .dash-scroll .dt td { padding-left: 8px; padding-right: 8px; }
+.dash-baris { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.dash-baris.total { border-bottom: 0; font-size: 16px; font-weight: 800; }
+.dash-baris .minus { color: #b91c1c; }
+.dash-bar { position: relative; height: 12px; margin: 14px 0 6px; background: var(--surface-2); border-radius: 999px; overflow: hidden; }
+.dash-bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--brand); }
+.dash-bar i.ramal { opacity: .3; }
+@media (max-width: 480px) { #dashTabBody.dash-cols, #dashTabBody .dash-cols { grid-template-columns: minmax(0, 1fr); } }
 </style>

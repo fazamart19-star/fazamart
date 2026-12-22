@@ -2643,7 +2643,8 @@ function _getDashboard(token, period, customDari, customSampai) {
       nilaiStokTotal: nilaiStokTotal,
       trend: trendArr,
       topBarang: topBarang,
-      stokAlert: stokAlert
+      stokAlert: stokAlert,
+      insight: _insight(period, dariStr, sampaiStr, lk, posisi, lots)
     }
   };
 }

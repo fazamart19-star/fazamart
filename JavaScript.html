@@ -1169,16 +1169,20 @@ async function renderDashboard() {
     return;
   }
   const d = res.data;
+  _dashData = d;
   _dashTrend = d.trend || [];
-  const nStok = (d.stokAlert || []).length;
+  const x = d.insight;  // tidak ada bila server belum diperbarui → tampilan lama
+  const lalu = x && x.sebelumnya;
+  const naik = (kunci, netral) => lalu ? dashDelta(d[kunci], lalu[kunci], netral) : '';
   const pb = piutangBatas(d.dasarBatasPiutang, d.totalPiutang);
   $('dashboardBody').innerHTML = `
+    ${x ? dashPerluTindakan(d) : ''}
     <div class="kpi-grid">
-      ${kpiCard('green', 'cash', 'Total Penjualan', fmtRp(d.totalPenjualan), d.jumlahTransaksi + ' transaksi')}
-      ${kpiCard('blue', 'box', 'Laba Kotor', fmtRp(d.totalLaba), 'HPP: ' + fmtRp(d.totalHPP))}
+      ${kpiCard('green', 'cash', 'Total Penjualan', fmtRp(d.totalPenjualan), d.jumlahTransaksi + ' transaksi' + naik('totalPenjualan'))}
+      ${kpiCard('blue', 'box', 'Laba Kotor', fmtRp(d.totalLaba), 'HPP: ' + fmtRp(d.totalHPP) + naik('totalLaba'))}
       ${kpiCard('purple', 'store', 'Laba Bersih', fmtRp(d.labaBersih),
-        'Laba usaha ' + fmtRp(d.labaUsaha) + (d.labaRugiAset ? ' · jual aset ' + fmtRp(d.labaRugiAset) : ''))}
-      ${kpiCard('amber', 'wallet', 'Pembelian', fmtRp(d.totalPembelian), '')}
+        'Laba usaha ' + fmtRp(d.labaUsaha) + (d.labaRugiAset ? ' · jual aset ' + fmtRp(d.labaRugiAset) : '') + naik('labaBersih'))}
+      ${kpiCard('amber', 'wallet', 'Pembelian', fmtRp(d.totalPembelian), naik('totalPembelian', true))}
     </div>
 
     <div class="kpi-grid sm">
@@ -1193,6 +1197,95 @@ async function renderDashboard() {
       ${kpiSmall('blue', 'store', 'Aset Tetap', fmtRp(d.asetTetap))}
     </div>
 
+    ${x ? `<div class="seg dash-tabs" id="dashTabs">${DASH_TABS.map(([k, l]) =>
+      `<button class="seg-btn" data-tab="${k}" onclick="setDashTab('${k}')">${l}</button>`).join('')}</div>` : ''}
+    <div id="dashTabBody"></div>
+  `;
+  renderDashTab();
+  });
+}
+
+// ===== DASHBOARD: tab Ringkasan / Masalah / Pertumbuhan / Rencana =====
+const DASH_TABS = [['ringkasan', 'Ringkasan'], ['masalah', 'Masalah'], ['tumbuh', 'Pertumbuhan'], ['rencana', 'Rencana']];
+let dashTab = 'ringkasan';
+let _dashData = null;
+
+function setDashTab(tab, gulir) {
+  dashTab = tab;
+  renderDashTab();
+  if (gulir) $('dashTabs').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function renderDashTab() {
+  const d = _dashData, x = d.insight;
+  document.querySelectorAll('#dashTabs .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === dashTab));
+  const isi = { ringkasan: dashRingkasan, masalah: dashMasalah, tumbuh: dashTumbuh, rencana: dashRencana };
+  $('dashTabBody').innerHTML = (x ? isi[dashTab] : dashRingkasan)(d);
+}
+
+/** Baris "▲ 12,3% vs periode lalu"; kosong bila pembanding 0. netral = tanpa warna baik/buruk. */
+function dashDelta(kini, lalu, netral) {
+  if (!lalu) return '';
+  const p = (kini - lalu) / Math.abs(lalu) * 100;
+  const cls = netral || Math.abs(p) < 0.05 ? '' : p > 0 ? ' naik' : ' turun';
+  const nama = { today: 'kemarin', week: '7 hari sebelumnya', month: 'bulan lalu', year: 'tahun lalu' }[currentPeriod];
+  return `<div class="dash-delta${cls}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(1).replace('.', ',')}% vs ${nama}</div>`;
+}
+
+function dashBuka(tujuan) {
+  if (tujuan === 'piutang' || tujuan === 'hutang') { hpJenis = tujuan === 'piutang' ? 'Piutang' : 'Hutang'; showPage('hutang-piutang'); }
+  else if (tujuan === 'masalah' || tujuan === 'rencana') setDashTab(tujuan, true);
+  else showPage(tujuan);
+}
+
+function dashPerluTindakan(d) {
+  const x = d.insight, list = [];
+  const jumlah = a => a.reduce((s, r) => s + r.sisa, 0);
+  const tambah = (cls, teks, tujuan) => list.push(
+    `<button type="button" class="dash-alert ${cls}" onclick="dashBuka('${tujuan}')"><span>${teks}</span><b aria-hidden="true">›</b></button>`);
+  if (x.lama.piutang.length) tambah('danger', `<b>${x.lama.piutang.length} orang</b> menunggak lebih dari 30 hari: ${fmtRp(jumlah(x.lama.piutang))}`, 'piutang');
+  if (x.lama.hutang.length) tambah('danger', `Hutang lewat 30 hari ke <b>${x.lama.hutang.length} pihak</b>: ${fmtRp(jumlah(x.lama.hutang))}`, 'hutang');
+  const habis = (d.stokAlert || []).filter(i => i.StokSekarang <= 0).length;
+  if (habis) tambah('danger', `<b>${habis} barang</b> stoknya habis`, 'inventory');
+  const pb = piutangBatas(d.dasarBatasPiutang, d.totalPiutang);
+  if (pb.status !== 'Aman') tambah(pb.status === 'Tinggi' ? 'danger' : 'warn', `Rasio piutang <b>${pb.status}</b> (${pb.rasioTxt})`, 'piutang');
+  if (!x.cekHariIni) tambah('warn', 'Cek Harian <b>belum dilakukan</b> hari ini', 'cek-harian');
+  if (x.jumlahMargin) tambah('warn', `<b>${x.jumlahMargin} barang</b> dijual dengan margin tipis atau rugi`, 'masalah');
+  const tg = x.target;
+  if (tg.target > 0 && tg.proyeksi < tg.target) tambah('warn', `Proyeksi omzet bulan ini <b>di bawah target</b> (${Math.round(tg.proyeksi / tg.target * 100)}%)`, 'rencana');
+  if (!list.length) return '<div class="dash-card dash-aman">✅ Tidak ada yang mendesak hari ini.</div>';
+  return `<div class="dash-card dash-perlu">
+    <div class="dash-card-head"><div class="dash-title amber">${icoSvg('warn')} Perlu Tindakan</div></div>
+    <div class="dash-alerts">${list.join('')}</div>
+  </div>`;
+}
+
+/** Kartu tabel dashboard. kepala: judul kolom ('#' di depan = rata kanan); baris: array sel HTML. */
+function dashTabel(judul, sub, kepala, baris, kosong) {
+  const num = i => kepala[i].charAt(0) === '#' ? ' class="num"' : '';
+  return `<div class="dash-card">
+    <div class="dash-card-head"><div><div class="dash-title">${judul}</div>${sub ? `<div class="dash-sub">${sub}</div>` : ''}</div></div>
+    ${baris.length ? `<div class="dt-wrap dash-scroll"><table class="dt">
+      <thead><tr>${kepala.map((k, i) => `<th${num(i)}>${k.replace(/^#/, '')}</th>`).join('')}</tr></thead>
+      <tbody>${baris.map(r => `<tr>${r.map((v, i) => `<td${num(i)}>${v}</td>`).join('')}</tr>`).join('')}</tbody>
+    </table></div>` : `<div class="empty-state">${kosong}</div>`}
+  </div>`;
+}
+
+function dashTabelLama(jenis, list) {
+  const total = list.reduce((s, r) => s + r.sisa, 0);
+  return dashTabel(jenis + ' lebih dari 30 hari', list.length ? list.length + ' orang · total ' + fmtRp(total) : '',
+    ['Nama', '#Sisa', ''],
+    list.map(r => [`${escapeHtml(r.nama)}<div class="dash-sub"><span class="pill ${r.umur > 60 ? 'danger' : 'warn'}">${r.umur} hari</span> ${r.nota} nota</div>`,
+      `<b>${fmtRp(r.sisa)}</b>`,
+      r.rekap ? `<button class="btn-sm btn-secondary" onclick='showRekap(${jsArg(jenis)}, ${jsArg(r.nama)})'>🧾 Rekap</button>` : '']),
+    'Tidak ada ' + jenis.toLowerCase() + ' lewat 30 hari');
+}
+
+function dashRingkasan(d) {
+  const x = d.insight, nStok = (d.stokAlert || []).length;
+  return `
+    ${x ? `<div class="dash-cols">${dashTabelLama('Piutang', x.lama.piutang)}${dashTabelLama('Hutang', x.lama.hutang)}</div>` : ''}
     <div class="dash-card">
       <div class="dash-card-head">
         <div>
@@ -1225,9 +1318,89 @@ async function renderDashboard() {
         </div>
         ${renderStokAlert(d.stokAlert)}
       </div>
+    </div>`;
+}
+
+const dashPersen = n => Number(n).toFixed(1).replace('.', ',') + '%';
+const dashSisa = (tampil, total) => total > tampil ? ` · menampilkan ${tampil} dari ${total}` : '';
+
+function dashMasalah(d) {
+  const x = d.insight;
+  return `<div class="dash-cols">
+    ${dashTabel('Margin tipis / rugi', 'Terjual 30 hari terakhir dengan laba di bawah 5% dari omzet' + dashSisa(x.margin.length, x.jumlahMargin),
+      ['Barang', '#Qty', '#Omzet', '#Laba', '#Margin'],
+      x.margin.map(m => [escapeHtml(m.nama), fmtNum(m.qty), fmtRp(m.omzet), fmtRp(m.laba),
+        `<span class="pill ${m.persen <= 0 ? 'danger' : 'warn'}">${dashPersen(m.persen)}</span>`]),
+      'Semua margin sehat')}
+    ${dashTabel('Barang tidak laku', 'Tidak terjual 30 hari · modal tertahan ' + fmtRp(x.nilaiMacet) + dashSisa(x.macet.length, x.jumlahMacet),
+      ['Barang', '#Stok', '#Terakhir laku', '#Modal tertahan'],
+      x.macet.map(m => [escapeHtml(m.nama), fmtNum(m.stok) + ' ' + escapeHtml(m.sat), m.hari == null ? 'Belum pernah' : m.hari + ' hari lalu', fmtRp(m.nilai)]),
+      'Tidak ada stok macet')}
+  </div>
+  ${dashTabel('Pelanggan menghilang', 'Minimal 3 kali belanja dalam 6 bulan, tetapi sudah lebih dari 30 hari tidak datang' + dashSisa(x.hilang.length, x.jumlahHilang),
+    ['Pelanggan', '#Transaksi', '#Terakhir belanja'],
+    x.hilang.map(h => [escapeHtml(h.nama), h.kali + '×', h.hari + ' hari lalu']),
+    'Semua pelanggan rutin masih belanja')}`;
+}
+
+function dashTumbuh(d) {
+  const x = d.insight;
+  const nama = (bln, opsi) => new Date(bln + (bln.length === 7 ? '-01' : '') + 'T00:00:00Z').toLocaleDateString('id-ID', Object.assign({ timeZone: 'UTC' }, opsi));
+  const titik = x.bulanan.map(b => ({ label: nama(b.bulan, { month: 'short', year: '2-digit' }), tgl: b.bulan, harian: false, omzet: b.omzet, laba: b.laba }));
+  const rk = x.rekor;
+  return `
+    <div class="dash-cols">
+      <div class="dash-card">
+        <div class="dash-card-head"><div class="dash-title">${icoSvg('bars')} Omzet & Laba 6 Bulan</div></div>
+        ${renderLineAreaChart(titik, [{ key: 'omzet', label: 'Omzet', color: 'var(--brand)' }, { key: 'laba', label: 'Laba kotor', color: 'var(--c-blue)' }], 'dashbln')}
+      </div>
+      ${dashTabel('Per bulan', '', ['Bulan', '#Omzet', '#Laba kotor', '#Margin'],
+        x.bulanan.slice().reverse().map(b => [nama(b.bulan, { month: 'long', year: 'numeric' }), fmtRp(b.omzet), fmtRp(b.laba), dashPersen(b.margin)]),
+        'Belum ada data')}
     </div>
-  `;
-  });
+    <div class="dash-cols">
+      ${dashTabel('Pelanggan terbaik', 'Periode terpilih, tanpa pembeli umum', ['Pelanggan', '#Transaksi', '#Belanja', '#Laba'],
+        x.topPelanggan.map(p => [escapeHtml(p.nama), p.kali + '×', fmtRp(p.omzet), fmtRp(p.laba)]), 'Belum ada pelanggan bernama')}
+      ${dashTabel(icoSvg('trophy') + ' Rekor penjualan', 'Sepanjang pencatatan', ['Rekor', 'Waktu', '#Omzet'],
+        [rk.hari && ['Hari terbaik', nama(rk.hari.kunci, { day: 'numeric', month: 'long', year: 'numeric' }), fmtRp(rk.hari.nilai)],
+         rk.bulan && ['Bulan terbaik', nama(rk.bulan.kunci, { month: 'long', year: 'numeric' }), fmtRp(rk.bulan.nilai)]].filter(Boolean),
+        'Belum ada penjualan')}
+    </div>`;
+}
+
+function dashRencana(d) {
+  const x = d.insight, tg = x.target, k = x.kas;
+  const persen = n => tg.target > 0 ? Math.min(100, n / tg.target * 100) : 0;
+  const atur = state.user.role === 'Admin' ? `<a class="dash-link" onclick="showPage('settings')">Atur target</a>` : '';
+  return `
+    <div class="dash-cols">
+      <div class="dash-card">
+        <div class="dash-card-head"><div class="dash-title">🎯 Target & proyeksi bulan ini</div>${atur}</div>
+        <div class="dash-baris"><span>Sudah tercapai</span><b>${fmtRp(tg.berjalan)}</b></div>
+        <div class="dash-baris"><span>Proyeksi akhir bulan (sisa ${tg.sisaHari} hari)</span><b>${fmtRp(tg.proyeksi)}</b></div>
+        ${tg.target > 0 ? `
+          <div class="dash-baris"><span>Target</span><b>${fmtRp(tg.target)}</b></div>
+          <div class="dash-bar" role="img" aria-label="Tercapai ${Math.round(persen(tg.berjalan))}% dari target">
+            <i class="ramal" style="width:${persen(tg.proyeksi)}%"></i><i style="width:${persen(tg.berjalan)}%"></i>
+          </div>
+          <div class="dash-sub">Tercapai ${Math.round(tg.berjalan / tg.target * 100)}% · proyeksi ${Math.round(tg.proyeksi / tg.target * 100)}% dari target</div>`
+        : '<div class="dash-sub">Target belum diisi. Admin mengisinya di Pengaturan.</div>'}
+      </div>
+      <div class="dash-card">
+        <div class="dash-card-head"><div><div class="dash-title">${icoSvg('wallet')} Perkiraan kas 14 hari</div>
+          <div class="dash-sub">Perkiraan kasar dari rata-rata 30 hari terakhir</div></div></div>
+        <div class="dash-baris"><span>Kas sekarang</span><b>${fmtRp(k.sekarang)}</b></div>
+        <div class="dash-baris"><span>Rata-rata arus usaha per hari</span><b>${fmtRp(k.harian)}</b></div>
+        <div class="dash-baris"><span>Hutang belum dibayar</span><b>- ${fmtRp(k.hutang)}</b></div>
+        <div class="dash-baris total"><span>Perkiraan 14 hari lagi</span><b class="${k.perkiraan < 0 ? 'minus' : ''}">${fmtRp(k.perkiraan)}</b></div>
+      </div>
+    </div>
+    ${dashTabel('🛒 Daftar belanja', 'Stok cukup ≤ 14 hari atau di bawah minimum; saran untuk ± 37 hari · perkiraan biaya ' + fmtRp(x.biayaBelanja) + dashSisa(x.belanja.length, x.jumlahBelanja),
+      ['Barang', '#Stok', '#Cukup untuk', '#Saran beli', '#Perkiraan biaya'],
+      x.belanja.map(b => [escapeHtml(b.nama), fmtNum(b.stok) + ' ' + escapeHtml(b.sat),
+        `<span class="pill ${b.sisaHari < 7 ? 'danger' : 'warn'}">${b.sisaHari < 1 ? 'habis' : Math.floor(b.sisaHari) + ' hari'}</span>`,
+        `<b>${fmtNum(b.saran)} ${escapeHtml(b.sat)}</b>`, fmtRp(b.biaya)]),
+      'Belum ada yang perlu dibeli')}`;
 }
 
 function setDashboardPeriod(p) {
@@ -5237,6 +5410,7 @@ async function renderSettings() {
         <div class="field"><label>Email</label><input type="email" id="s_emailToko" value="${escapeHtml(s.emailToko || '')}"></div>
         <div class="field full"><label>Header Resi (atas)</label><input type="text" id="s_headerResi" value="${escapeHtml(s.headerResi || '')}"></div>
         <div class="field full"><label>Footer Resi (bawah)</label><input type="text" id="s_footerResi" value="${escapeHtml(s.footerResi || '')}"></div>
+        <div class="field"><label>Target Omzet per Bulan (Rp)</label><input type="number" id="s_targetOmzet" min="0" step="1000" inputmode="numeric" value="${Number(s.targetOmzet) || ''}" placeholder="untuk Dashboard → Rencana"></div>
       </div>
       <div class="mt-4">
         <button class="btn-primary" onclick="saveSettings()">Simpan Pengaturan</button>
@@ -5329,7 +5503,8 @@ async function saveSettings() {
     teleponToko: $('s_teleponToko').value.trim(),
     emailToko: $('s_emailToko').value.trim(),
     headerResi: $('s_headerResi').value.trim(),
-    footerResi: $('s_footerResi').value.trim()
+    footerResi: $('s_footerResi').value.trim(),
+    targetOmzet: Math.max(0, Number($('s_targetOmzet').value) || 0)
   };
   const res = await api('updateSettings', data);
   if (res && res.success) {
