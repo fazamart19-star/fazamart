@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0f1b33">
+  <title>Kartu Member Faza Mart</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <?!= include('KartuMember'); ?>
+  <?!= include('QrCode'); ?>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root { --brand: #f26522; --brand-dark: #b9430a; --navy: #0f1b33; --text: #1a1f2e; --muted: #5d6679; --line: #e6eaf2; }
+    body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; background: #f3f6fb; color: var(--text); font-size: 15px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+    button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+    :focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
+    .atas { background: var(--navy); padding: calc(18px + env(safe-area-inset-top)) 16px 96px; border-radius: 0 0 28px 28px; }
+    .atas .km { box-shadow: 0 18px 40px -12px rgba(0, 0, 0, .6), 0 0 0 1px rgba(255, 255, 255, .1); }
+    main { max-width: 620px; margin: -76px auto 0; padding: 0 16px calc(32px + env(safe-area-inset-bottom)); display: grid; gap: 14px; }
+    .kotak { background: #fff; border-radius: 20px; padding: 18px; box-shadow: 0 6px 24px -14px rgba(15, 27, 51, .25); }
+    h2 { font-size: 17px; font-weight: 800; letter-spacing: -.01em; margin-bottom: 12px; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .kejar { display: flex; gap: 14px; align-items: center; }
+    .kejar .gbr { width: 76px; height: 76px; border-radius: 16px; flex: none; }
+    .kejar > div:last-child { flex: 1; min-width: 0; }
+    .kejar b { font-size: 16px; }
+    .bar { height: 9px; border-radius: 9px; background: #e9edf5; overflow: hidden; margin: 8px 0 5px; }
+    .bar i { display: block; height: 100%; border-radius: 9px; background: linear-gradient(90deg, #ff8a4c, var(--brand)); }
+    .bar.penuh i { background: #16a34a; }
+    .hangus { display: flex; gap: 10px; background: #fff6e5; color: #8a4b04; border: 1px solid #fbdfa9; border-radius: 14px; padding: 11px 14px; font-size: 14px; font-weight: 600; }
+    .hadiah { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+    .hd { text-align: left; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; background: #fff; display: flex; flex-direction: column; }
+    .hd .isi { padding: 10px 12px 12px; display: flex; flex-direction: column; flex: 1; }
+    .hd .nama { font-weight: 700; font-size: 14px; line-height: 1.3; flex: 1; overflow-wrap: anywhere; }
+    .hd .harga { color: var(--brand-dark); font-weight: 800; font-size: 15px; margin-top: 4px; }
+    .hd .bar { height: 7px; margin: 7px 0 4px; }
+    .hd .ket { font-size: 12px; font-weight: 600; color: var(--muted); }
+    .hd.bisa { border-color: #86d9a5; } .hd.bisa .ket { color: #15803d; }
+    .gbr { background: linear-gradient(135deg, #fff1e8, #ffe0cd); display: grid; place-items: center; overflow: hidden; color: var(--brand); position: relative; }
+    .gbr img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .gbr svg { width: 38%; max-width: 64px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+    .hd .gbr { aspect-ratio: 1.15; width: 100%; }
+    .hd.habis .gbr img, .hd.habis .gbr svg { opacity: .45; }
+    ul { list-style: none; }
+    li.baris { display: flex; justify-content: space-between; gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); }
+    li.baris:first-child { border-top: 0; padding-top: 0; }
+    li.baris > b { white-space: nowrap; color: #15803d; } li.baris > b.min { color: var(--muted); }
+    .promo { border-left: 4px solid var(--brand); padding: 2px 0 2px 12px; } .promo + .promo { margin-top: 14px; }
+    dialog { border: 0; padding: 0; width: min(460px, 100%); max-width: 100%; max-height: 88vh; border-radius: 24px 24px 0 0; margin: auto auto 0; color: inherit; }
+    @media (min-width: 560px) { dialog { margin: auto; border-radius: 24px; } }
+    dialog::backdrop { background: rgba(10, 19, 38, .6); }
+    dialog .gbr { aspect-ratio: 1.4; } dialog .isi { padding: 18px 20px 24px; }
+    dialog h3 { font-size: 20px; font-weight: 800; line-height: 1.25; } dialog h4 { font-size: 13px; margin-top: 14px; color: var(--muted); }
+    dialog p { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .tombol { display: block; width: 100%; background: linear-gradient(135deg, #f26522, #d14e0e); color: #fff; font-weight: 700; border-radius: 14px; padding: 13px; margin-top: 18px; text-align: center; text-decoration: none; }
+    .staf { background: #fff; border-radius: 16px; padding: 12px; text-align: center; } .staf .tombol { margin-top: 8px; }
+    .status { text-align: center; color: #fff; padding: 60px 20px 40px; } .status p { opacity: .85; margin-top: 6px; } .status .tombol { max-width: 240px; margin: 18px auto 0; }
+    .rangka { max-width: 460px; margin: 0 auto; aspect-ratio: 1.586; border-radius: 20px; background: linear-gradient(100deg, #1b2b50 30%, #263a68 50%, #1b2b50 70%) 0 0 / 300% 100%; animation: geser 1.4s infinite linear; }
+    @keyframes geser { from { background-position: 100% 0; } to { background-position: -50% 0; } }
+    @media (prefers-reduced-motion: reduce) { .rangka { animation: none; } }
+    footer { text-align: center; color: var(--muted); font-size: 13px; padding-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="atas" id="atas" aria-live="polite"><div class="rangka"></div></div>
+  <main id="isi"></main>
+  <dialog id="detail" aria-labelledby="detailJudul"></dialog>
+<script>
+(function () {
+  'use strict';
+  var API = '__API_URL__';
+  var F = window.fmMember, esc = F.esc, angka = F.angka;
+  var KADO = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="9" width="18" height="12" rx="2"/><path d="M3 13h18M12 9v12M12 9C9 9 7 7.6 7 6a2 2 0 0 1 4-.5L12 9zM12 9c3 0 5-1.4 5-3a2 2 0 0 0-4-.5L12 9z"/></svg>';
+  var data = null, hadiah = [];
+  function $(id) { return document.getElementById(id); }
+  function gambar(h) {
+    return '<div class="gbr">' + KADO + (h.gambarUrl
+      ? '<img src="' + esc(h.gambarUrl) + '" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="this.remove()">' : '') + '</div>';
+  }
+  function status(judul, pesan, ulang) {
+    $('isi').innerHTML = '';
+    $('atas').innerHTML = '<div class="status"><h2>' + esc(judul) + '</h2><p>' + esc(pesan) + '</p>' +
+      (ulang ? '<button class="tombol" id="ulang">Coba lagi</button>' : '') + '</div>';
+    if (ulang) $('ulang').onclick = muat;
+  }
+  function maju(h) {
+    var kurang = h.poin - data.saldo, bisa = kurang <= 0;
+    return { bisa: bisa && h.ada, persen: Math.max(2, Math.min(100, data.saldo / h.poin * 100)),
+      teks: !h.ada ? 'Stok sedang habis' : bisa ? 'Sudah bisa ditukar!' : 'Kurang ' + angka(kurang) + ' poin lagi' };
+  }
+  function bar(m) { return '<div class="bar' + (m.persen >= 100 ? ' penuh' : '') + '"><i style="width:' + m.persen + '%"></i></div>'; }
+
+  function tampil() {
+    var m = data.member, url = location.href.split('#')[0] + location.hash, html = '';
+    document.title = m.nama + ' — Member ' + data.toko.nama;
+    $('atas').innerHTML = F.kartu(m, data.saldo, url, 'assets/icons/icon-192.png', data.toko.nama);
+
+    // Link ke aplikasi hanya muncul di perangkat staf yang sedang login
+    var staf = null;
+    try { staf = localStorage.getItem('fm_token') && localStorage.getItem('fm_user'); } catch (e) { /* tanpa penyimpanan */ }
+    if (staf) html += '<div class="staf"><div class="muted">Anda sedang login sebagai staf</div><a class="tombol" href="./#member=' + esc(location.hash.slice(1)) + '">Buka di aplikasi</a></div>';
+
+    data.akanHangus.slice(0, 2).forEach(function (h) {
+      html += '<div class="hangus"><span aria-hidden="true">⏳</span><span>' + angka(h.poin) + ' poin hangus setelah ' + F.tgl(h.tanggal) + '. Ayo dipakai!</span></div>';
+    });
+
+    hadiah = data.hadiah;
+    var ada = hadiah.filter(function (h) { return h.ada; });
+    var target = ada.filter(function (h) { return h.poin > data.saldo; })[0] || ada[ada.length - 1];
+    if (target) {
+      var t = maju(target);
+      html += '<section class="kotak"><div class="kejar">' + gambar(target) + '<div><div class="muted">' + (t.bisa ? 'Siap Anda bawa pulang' : 'Hadiah berikutnya') + '</div><b>' + esc(target.nama) + '</b>' +
+        bar(t) + '<div class="muted">' + angka(Math.min(data.saldo, target.poin)) + ' dari ' + angka(target.poin) + ' poin · ' + t.teks + '</div></div></div></section>';
+    }
+    if (hadiah.length) {
+      html += '<section class="kotak"><h2>Hadiah untuk ditukar</h2><div class="hadiah">' + hadiah.map(function (h, i) {
+        var x = maju(h);
+        return '<button class="hd' + (x.bisa ? ' bisa' : '') + (h.ada ? '' : ' habis') + '" data-i="' + i + '">' + gambar(h) + '<span class="isi"><span class="nama">' + esc(h.nama) + '</span><span class="harga">' + angka(h.poin) + ' poin</span>' + bar(x) + '<span class="ket">' + x.teks + '</span></span></button>';
+      }).join('') + '</div><p class="muted" style="margin-top:12px">Tunjukkan kartu ini ke kasir untuk menukar hadiah.</p></section>';
+    }
+    if (data.promo.length || data.belanja) {
+      html += '<section class="kotak"><h2>Cara dapat dan pakai poin</h2>' + data.promo.map(function (p) {
+        return '<div class="promo"><b>' + esc(p.nama) + '</b><div>' + esc(F.promo(p)) + '.</div><div class="muted">' +
+          (p.cakupan === 'semua' ? 'Semua barang' : (p.cakupan === 'kategori' ? 'Kategori: ' : 'Barang: ') + esc(p.daftar.join(', '))) +
+          ' · berlaku ' + angka(p.masaHari) + ' hari' + (p.selesai ? ' · promo sampai ' + F.tgl(p.selesai) : '') + '</div></div>';
+      }).join('') + (data.belanja ? '<div class="promo"><b>Belanja dengan poin</b><div>1 poin = potongan Rp ' + angka(data.belanja.nilai) + (data.belanja.minimal > 1 ? ', minimal ' + angka(data.belanja.minimal) + ' poin' : '') + '.</div><div class="muted">' +
+        (data.belanja.cakupan === 'semua' ? 'Semua barang' : 'Untuk: ' + esc(data.belanja.daftar.join(', '))) + '</div></div>' : '') +
+        (data.promo.length ? '<p class="muted" style="margin-top:14px">Poin diberikan untuk belanja yang langsung lunas.</p>' : '') + '</section>';
+    }
+    html += '<section class="kotak"><h2>Riwayat poin</h2>' + (data.riwayat.length ? '<ul>' + data.riwayat.map(function (r) {
+      return '<li class="baris"><div>' + esc(r.ket) + '<div class="muted">' + F.tgl(r.tanggal) + (r.hangus ? ' · berlaku sampai ' + F.tgl(r.hangus) : '') + '</div></div><b class="' + (r.poin < 0 ? 'min' : '') + '">' + (r.poin > 0 ? '+' : '−') + angka(Math.abs(r.poin)) + '</b></li>';
+    }).join('') + '</ul>' : '<p class="muted">Belum ada poin. Mulai belanja dan kumpulkan poin pertama Anda!</p>') + '</section>';
+    html += '<footer>' + (m.noHp ? 'No. HP terdaftar: ' + esc(m.noHp) + '<br>' : '') + '<b>' + esc(data.toko.nama) + '</b><br>' + esc(data.toko.alamat) + (data.toko.telepon ? '<br>' + esc(data.toko.telepon) : '') + '</footer>';
+    $('isi').innerHTML = html;
+  }
+
+  $('isi').addEventListener('click', function (e) {
+    var b = e.target.closest('.hd');
+    if (!b) return;
+    var h = hadiah[b.dataset.i], x = maju(h), d = $('detail');
+    d.innerHTML = gambar(h) + '<div class="isi"><h3 id="detailJudul">' + esc(h.nama) + '</h3><div class="harga" style="color:var(--brand-dark);font-weight:800;font-size:17px">' + angka(h.poin) + ' poin</div>' +
+      bar(x) + '<div class="muted">' + x.teks + '</div>' + (h.spesifikasi ? '<h4>Spesifikasi</h4><p>' + esc(h.spesifikasi) + '</p>' : '') +
+      (h.keterangan ? '<h4>Keterangan</h4><p>' + esc(h.keterangan) + '</p>' : '') + '<button class="tombol" data-tutup>Tutup</button></div>';
+    d.showModal();
+  });
+  $('detail').addEventListener('click', function (e) { if (e.target === this || e.target.closest('[data-tutup]')) this.close(); });
+
+  function muat() {
+    var kode = location.hash.slice(1);
+    $('atas').innerHTML = '<div class="rangka"></div>';
+    $('isi').innerHTML = '';
+    if (!kode) { status('Kartu tidak lengkap', 'Scan ulang kode QR di kartu member Anda.'); return; }
+    fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn: 'getMember', args: [kode] }), credentials: 'omit', cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (r) {
+        if (!r.ok) throw new Error('server');
+        if (!r.data.success) { status('Kartu tidak berlaku', r.data.message); return; }
+        data = r.data;
+        tampil();
+      })
+      .catch(function (e) { console.error(e); status('Belum bisa dimuat', 'Periksa koneksi internet Anda, lalu coba lagi.', true); });
+  }
+  window.addEventListener('hashchange', muat);
+  muat();
+})();
+</script>
+</body>
+</html>

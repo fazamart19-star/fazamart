@@ -1,12 +1,16 @@
 **/*
 !Code.gs
 !Kontak.gs
+!Member.gs
 !Insight.gs
 !Setup.gs
 !Api.gs
 !Index.html
 !ApiClient.html
 !JavaScript.html
+!QrCode.html
+!KartuMember.html
+!MemberUi.html
 !Stylesheet.html
 !LoginAssets.html
 !appsscript.json

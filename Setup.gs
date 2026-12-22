@@ -41,7 +41,8 @@ function initialSetup() {
       'Diskon', 'BiayaLain', 'Total', 'TotalHPP', 'LabaKotor',
       'TotalBayar', 'SisaTagihan', 'StatusBayar', 'MetodeBayar',
       'Catatan', 'DibuatOleh', 'DibuatPada',
-      'StatusRecord', 'DiubahOleh', 'DiubahPada', 'DihapusOleh', 'DihapusPada'
+      'StatusRecord', 'DiubahOleh', 'DiubahPada', 'DihapusOleh', 'DihapusPada',
+      'Poin', 'PoinRinci', 'PoinDipakai', 'DiskonPoin'
     ],
     PenjualanDetail: [
       'IDPenjualan', 'NoUrut', 'KodeBarang', 'NamaBarang',
@@ -77,6 +78,9 @@ function initialSetup() {
       'TanggalJual', 'HargaJual', 'LabaRugiJual', 'Pembeli',
       'Catatan', 'DibuatOleh', 'DibuatPada'
     ],
+    PromoPoin: PROMO_HEADERS,
+    Hadiah: HADIAH_HEADERS,
+    PoinLog: POIN_LOG_HEADERS,
     Settings: ['Key', 'Value'],
     Log: ['Tanggal', 'Username', 'Action', 'Detail'],
     CekHarian: [
@@ -249,7 +253,8 @@ function resetAllData() {
     'Penjualan', 'PenjualanDetail', 'InventoryLot',
     'HutangPiutang', 'Angsuran', 'Modal',
     'PemasukanLain', 'PengeluaranLain', 'AsetTetap', 'Log',
-    'CekHarian', 'CekHarianDetail', 'Kontak'
+    'CekHarian', 'CekHarianDetail', 'Kontak',
+    'PromoPoin', 'Hadiah', 'PoinLog'
   ];
   sheetsToReset.forEach(name => {
     const s = ss.getSheetByName(name);

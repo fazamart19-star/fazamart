@@ -1802,5 +1802,70 @@ tr.grup-anak > td:first-child, div.grup-anak > .cek-input-row > div:first-child 
 .gb-tabel th, .gb-tabel td { padding: 8px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .gb-pilih { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; text-transform: none; font-weight: 400; margin: 0 0 4px; }
 .gb-pilih input { width: auto; margin-top: 3px; }
-@media (max-width: 768px) { .modal-body > .modal-footer { margin: 20px -16px -16px !important; } }
+@media (max-width: 768px) { .modal-body .modal-footer { margin: 20px -16px -16px !important; } }
+/* ===== MEMBER, POIN, HADIAH ===== */
+[hidden] { display: none !important; }
+.mb-av { width: 38px; height: 38px; flex: none; border-radius: 50%; overflow: hidden; display: grid; place-items: center; background: var(--navy-2); color: #fff; font-weight: 700; }
+.mb-av img { width: 100%; height: 100%; object-fit: cover; }
+.mb-av.besar { width: 56px; height: 56px; font-size: 22px; }
+.mb-nama { display: flex; align-items: center; gap: 12px; }
+.mb-detail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 26px; align-items: start; }
+.mb-utama { width: 100%; margin-top: 16px; padding: 13px; }
+.mb-aksi { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.mb-aksi .btn-sm { flex: 1 1 calc(33% - 8px); white-space: nowrap; }
+.mb-info { font-size: 13px; }
+.mb-info > div { display: flex; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--border); }
+.mb-info dt { width: 104px; flex: none; color: var(--text-muted); }
+.mb-info dd { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.mb-ingat { background: #fff6e5; color: #8a4b04; border: 1px solid #fbdfa9; border-radius: 12px; padding: 8px 12px; font-size: 12.5px; font-weight: 600; margin-top: 10px; }
+.mb-dekat { display: flex; gap: 14px; align-items: center; background: var(--surface-2); border-radius: 16px; padding: 12px; margin-top: 12px; }
+.mb-dekat > div { flex: 1; min-width: 0; } .mb-dekat b, .mb-dekat small { display: block; } .mb-dekat small { color: var(--text-muted); }
+.mb-dekat .mb-gbr { width: 72px; height: 72px; border-radius: 12px; flex: none; }
+.mb-bar { height: 8px; border-radius: 8px; background: #e3e8f1; overflow: hidden; margin: 6px 0 4px; }
+.mb-bar i { display: block; height: 100%; border-radius: 8px; background: linear-gradient(90deg, #ff8a4c, var(--brand)); } .mb-bar.penuh i { background: #16a34a; }
+.mb-judul { margin: 18px 0 6px; font-size: 14px; }
+.mb-riwayat { list-style: none; max-height: 260px; overflow-y: auto; }
+.mb-riwayat li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 4px 8px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.mb-riwayat small { display: block; color: var(--text-muted); } .mb-riwayat b { color: var(--success); white-space: nowrap; } .mb-riwayat b.min { color: var(--text-muted); }
+.mb-gbr { position: relative; display: grid; place-items: center; overflow: hidden; background: linear-gradient(135deg, #fff1e8, #ffe0cd); color: var(--brand); }
+.mb-gbr img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.mb-gbr svg { width: 40%; max-width: 60px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.mb-atas { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(260px, 1.4fr) auto; gap: 18px; align-items: start; margin-bottom: 16px; }
+.mb-atas h3, .mb-promo h3, .mb-atur h3 { font-size: 16px; }
+.mb-cari .search-input { width: 100%; }
+.mb-hasil:not(:empty) { margin-top: 10px; display: grid; gap: 6px; }
+.mb-baris { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 9px 12px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+.mb-baris:hover { border-color: var(--brand); background: var(--brand-soft); }
+.mb-baris > span:nth-child(2) { flex: 1; min-width: 0; } .mb-baris small { display: block; color: var(--text-muted); font-size: 12px; } .mb-poin { white-space: nowrap; color: var(--brand-dark); }
+#mbTabs { margin-bottom: 16px; overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+#mbTabs .tab { border: 0; background: none; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+#mbTabs .tab.active { background: var(--brand-soft); color: var(--brand-dark); }
+.mb-kepala { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; } .mb-kepala p { flex: 1; min-width: 220px; }
+.mb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 16px; }
+.mb-promo { display: flex; flex-direction: column; } .mb-promo .row-actions { margin-top: auto; padding-top: 14px; }
+.mb-baris-atas { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.mb-aturan { font-weight: 600; color: var(--brand-dark); margin: 8px 0; }
+.mb-hadiah { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 14px; }
+.mb-hd { display: flex; flex-direction: column; text-align: left; background: var(--surface); border: 1px solid var(--border); border-radius: 18px; overflow: hidden; }
+.mb-hd .mb-gbr { aspect-ratio: 1.25; width: 100%; } .mb-hd .isi { display: flex; flex-direction: column; gap: 3px; padding: 12px 14px 14px; flex: 1; }
+.mb-hd .harga { font-weight: 800; color: var(--brand-dark); } .mb-hd small { color: var(--text-muted); } .mb-hd .row-actions { margin-top: auto; padding-top: 10px; }
+button.mb-hd:not(:disabled):hover { border-color: var(--brand); box-shadow: var(--shadow); } button.mb-hd:disabled { cursor: not-allowed; }
+button.mb-hd:disabled .mb-gbr, .mb-hd.mati .mb-gbr { opacity: .5; filter: grayscale(.6); }
+.mb-atur { max-width: 720px; }
+.ck-daftar { max-height: 190px; overflow-y: auto; border: 1px solid var(--border); border-radius: 11px; padding: 6px 12px; margin: 8px 0 4px; }
+.field .ck-daftar label { display: flex; gap: 9px; align-items: center; padding: 6px 0; margin: 0; font-size: 13px; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--text); cursor: pointer; }
+.ck-daftar input, .field.tk-cek input, .tk-cek input { width: auto; flex: none; }
+#ck_cari { margin-top: 8px; }
+.mb-contoh { background: var(--surface-2); border-radius: 14px; padding: 12px 16px; margin-top: 16px; font-size: 13px; } .mb-contoh ul { margin: 4px 0 8px 18px; }
+.tk-member { display: flex; align-items: center; gap: 14px; background: var(--navy); color: #fff; border-radius: 16px; padding: 12px 16px; margin-bottom: 16px; }
+.tk-member > span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; } .tk-member small { display: block; color: #b8c3dc; font-size: 12px; } .tk-saldo { text-align: right; white-space: nowrap; } .tk-saldo b { color: #ffb48c; font-size: 18px; }
+.tk-konfirmasi { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 20px; align-items: center; } .tk-konfirmasi .mb-gbr { aspect-ratio: 1; border-radius: 18px; } .tk-konfirmasi p { white-space: pre-wrap; margin: 4px 0 8px; }
+.tk-cek { display: flex; flex-direction: row; gap: 10px; align-items: center; margin-top: 16px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.pf-box { background: linear-gradient(120deg, #fff7f1, #fff); border: 1px solid var(--brand-light); border-radius: 16px; padding: 12px 16px; margin-top: 14px; }
+.pf-atas { display: flex; justify-content: space-between; font-weight: 700; } .pf-atas b { color: var(--brand-dark); }
+.pf-pakai { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 0 6px; } .pf-pakai label { font-size: 13px; font-weight: 600; }
+.pf-pakai input { width: 100px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 10px; font: inherit; } .pf-pakai input:disabled { background: var(--surface-2); }
+@media (max-width: 768px) { .mb-detail, .mb-atas { grid-template-columns: minmax(0, 1fr); gap: 16px; } .mb-hadiah { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } }
+@media (max-width: 480px) { .tk-konfirmasi { grid-template-columns: minmax(0, 1fr); } .tk-konfirmasi .mb-gbr { aspect-ratio: 1.8; } }
+.kontak-tabel th, .kontak-tabel td { padding-left: 9px; padding-right: 9px; } .kontak-tabel td:not(:first-child) { white-space: nowrap; } .kontak-tabel .row-actions { gap: 4px; } .kontak-tabel .btn-sm { padding: 6px 9px; }
 </style>

@@ -36,7 +36,10 @@ const SHEETS = {
   SETTINGS: 'Settings',
   LOG: 'Log',
   CEK_HARIAN: 'CekHarian',
-  CEK_HARIAN_DETAIL: 'CekHarianDetail'
+  CEK_HARIAN_DETAIL: 'CekHarianDetail',
+  PROMO_POIN: 'PromoPoin',        // Member, poin, hadiah (Member.gs)
+  HADIAH: 'Hadiah',
+  POIN_LOG: 'PoinLog'             // tukar hadiah & koreksi poin
 };
 
 // ====== ENTRY POINT WEBAPP ======
@@ -647,6 +650,7 @@ function addBarang(token, data) {
     new Date(),
     ''
   ]);
+  _buangKonfigPoin();  // kategori barang dipakai aturan promo
   logActivity(auth.user.username, 'ADD_BARANG', kodeBarang + ' - ' + namaBarang);
   return { success: true, message: 'Barang berhasil ditambahkan' };
 }
@@ -675,6 +679,7 @@ function updateBarang(token, kodeBarang, data) {
           sheet.getRange(i + 1, idx + 1).setValue(updates[key]);
         }
       });
+      _buangKonfigPoin();
       logActivity(auth.user.username, 'UPDATE_BARANG', kodeBarang);
       return { success: true, message: 'Barang berhasil diupdate' };
     }
@@ -732,8 +737,8 @@ function imageExt_(mimeType) {
 
 // URL thumbnail dibuat di server: string URL di JavaScript.html sempat membuat
 // halaman web app gagal dimuat (SyntaxError di sandbox HtmlService).
-function gambarUrl_(id) {
-  return id ? 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(String(id)) + '&sz=w200' : '';
+function gambarUrl_(id, lebar) {
+  return id ? 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(String(id)) + '&sz=w' + (lebar || 200) : '';
 }
 
 function trashGambarFile_(fileId) {
@@ -1142,11 +1147,16 @@ function addPenjualan(token, data) {
     const itemsWithHPP = fifo.items;
     const subtotal = itemsWithHPP.reduce((s, it) => s + it.subTotalItem, 0);
     const totalHPP = itemsWithHPP.reduce((s, it) => s + it.hpp, 0);
-    if ((Number(diskon) || 0) > subtotal + (Number(biayaLain) || 0)) {
+    // Poin member: dihitung & diperiksa di sini (nilai dari frontend hanya perkiraan)
+    const konfig = _konfigPoin();
+    const pakai = _pakaiPoin(data, konfig, '');
+    if (pakai.error) return { success: false, message: pakai.error };
+    // Kolom Diskon sudah termasuk potongan poin → semua rumus laporan tidak berubah
+    const dsk = (Number(diskon) || 0) + pakai.diskon;
+    if (dsk > subtotal + (Number(biayaLain) || 0)) {
       return { success: false, message: 'Diskon melebihi total penjualan' };
     }
 
-    const dsk = Number(diskon) || 0;
     const biaya = Number(biayaLain) || 0;
     const total = subtotal - dsk + biaya;
     const bayar = Number(totalBayar) || 0;
@@ -1156,6 +1166,7 @@ function addPenjualan(token, data) {
     const idPenjualan = cid || ('PJ-' + Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyyMMdd-HHmmss') + '-' + _rnd3());
     const tgl = tanggal ? new Date(tanggal) : new Date();
     const dibuatPada = new Date();
+    const dapat = _dapatPoin(data, konfig, tgl, sisaTagihan, pakai.poin);
 
     // Header (dengan kolom status soft-delete) — urutan kolom = Setup.gs → Penjualan
     const header = {
@@ -1165,14 +1176,22 @@ function addPenjualan(token, data) {
       StatusBayar: sisaTagihan > 0 ? 'Belum Lunas' : 'Lunas',
       MetodeBayar: metodeBayar || 'Tunai', Catatan: catatan || '',
       DibuatOleh: auth.user.username, DibuatPada: dibuatPada,
-      StatusRecord: 'Aktif', DiubahOleh: '', DiubahPada: '', DihapusOleh: '', DihapusPada: ''
+      StatusRecord: 'Aktif', DiubahOleh: '', DiubahPada: '', DihapusOleh: '', DihapusPada: '',
+      Poin: dapat.poin, PoinRinci: _teksRinci(dapat.rinci), PoinDipakai: pakai.poin, DiskonPoin: pakai.diskon
     };
-    _appendRows(headerSheet, [[
+    const barisHeader = [
       header.IDPenjualan, header.Tanggal, header.Pelanggan, header.Subtotal, header.Diskon,
       header.BiayaLain, header.Total, header.TotalHPP, header.LabaKotor, header.TotalBayar,
       header.SisaTagihan, header.StatusBayar, header.MetodeBayar, header.Catatan,
       header.DibuatOleh, header.DibuatPada, 'Aktif', '', '', '', ''
-    ]], headerStartRow);
+    ];
+    // Kolom poin baru ada setelah fitur poin dipakai; letaknya mengikuti judul kolom
+    if (konfig.kolom) {
+      const lebar = Math.max.apply(null, Object.keys(konfig.kolom).map(k => konfig.kolom[k])) + 1;
+      while (barisHeader.length < lebar) barisHeader.push('');
+      Object.keys(konfig.kolom).forEach(k => { barisHeader[konfig.kolom[k]] = k === 'PoinRinci' ? _teksSel(header[k]) : header[k]; });
+    }
+    _appendRows(headerSheet, [barisHeader], headerStartRow);
 
     // Detail — ditulis sekaligus (1 round-trip) — urutan kolom = Setup.gs → PenjualanDetail
     const detail = itemsWithHPP.map((it, idx) => ({
@@ -1211,6 +1230,8 @@ function addPenjualan(token, data) {
       row: _barisPenjualan(header),
       stokBaru: fifo.stokBaru
     };
+    // Sebelum lock dilepas: kasir lain harus membaca saldo poin terbaru
+    if (pakai.poin) SpreadsheetApp.flush();
     _ingatHasil(auth.user.username, cid, hasil, {
       success: true, message: hasil.message, idPenjualan: idPenjualan, total: total, laba: labaKotor,
       row: hasil.row, stokBaru: hasil.stokBaru
@@ -1302,7 +1323,11 @@ function _resiPenjualan(header, detail) {
     MetodeBayar: String(header.MetodeBayar || ''),
     Catatan: String(header.Catatan || ''),
     DibuatOleh: String(header.DibuatOleh || ''),
-    DibuatPada: formatDateTime(header.DibuatPada)
+    DibuatPada: formatDateTime(header.DibuatPada),
+    Poin: Number(header.Poin || 0),
+    TanpaPoin: header.Poin === '' || header.Poin === undefined,  // nota sebelum fitur poin
+    PoinDipakai: Number(header.PoinDipakai || 0),
+    DiskonPoin: Number(header.DiskonPoin || 0)
   };
   const safeDetail = detail.map(d => ({
     IDPenjualan: String(d.IDPenjualan || ''),
@@ -2443,7 +2468,8 @@ const BATCH_FNS = {
   getModal: getModal, getPemasukanLain: getPemasukanLain, getPengeluaranLain: getPengeluaranLain,
   getAsetTetap: getAsetTetap, getLaporanKeuangan: getLaporanKeuangan,
   getKondisiSaatIni: getKondisiSaatIni, getCekHarianHistory: getCekHarianHistory,
-  getUsers: getUsers, getSettingsForUser: getSettingsForUser, getKontak: getKontak
+  getUsers: getUsers, getSettingsForUser: getSettingsForUser, getKontak: getKontak,
+  getPoinInfo: getPoinInfo, getPenukaran: getPenukaran
 };
 function getBatch(token, requests) {
   const auth = checkAuth(token);
@@ -3415,7 +3441,12 @@ function updatePenjualan(token, idPenjualan, data) {
       _validasiNominal({ 'Diskon': diskon, 'Biaya lain': biayaLain, 'Total bayar': totalBayar });
     if (errItem) return { success: false, message: errItem };
     const subtotalBaru = items.reduce((s, it) => s + _subTotalItem(it, 'hargaJual'), 0);
-    if ((Number(diskon) || 0) > subtotalBaru + (Number(biayaLain) || 0)) {
+    // Poin yang dulu dipakai nota ini dihitung tersedia lagi (nota ini dikecualikan dari saldo)
+    const konfig = _konfigPoin();
+    const pakai = _pakaiPoin(data, konfig, id);
+    if (pakai.error) return { success: false, message: pakai.error };
+    const dsk = (Number(diskon) || 0) + pakai.diskon;
+    if (dsk > subtotalBaru + (Number(biayaLain) || 0)) {
       return { success: false, message: 'Diskon melebihi total penjualan' };
     }
 
@@ -3494,7 +3525,6 @@ function updatePenjualan(token, idPenjualan, data) {
         it.subTotalItem, it.hpp, it.subTotalItem - it.hpp, it.lotsUsed];
     });
 
-    const dsk = Number(diskon) || 0;
     const biaya = Number(biayaLain) || 0;
     const total = subtotal - dsk + biaya;
     const labaKotor = total - totalHPP;  // sama dengan addPenjualan: setelah diskon & biaya
@@ -3512,8 +3542,15 @@ function updatePenjualan(token, idPenjualan, data) {
     }
     if (pjRow === -1) return { success: false, message: 'Penjualan tidak ditemukan' };
 
+    // Nota dari sebelum fitur poin (kolom Poin kosong) tetap tanpa poin walaupun diedit
+    const poinLama = pjData[pjRow - 1][pjHeaders.indexOf('Poin')];
+    const dapat = poinLama === '' || poinLama === undefined
+      ? { poin: '', rinci: [] } : _dapatPoin(data, konfig, tgl, sisaTagihan, pakai.poin);
+
     // Header: semua kolom diubah dalam 1 round-trip
     _tulisKolomBaris(pjSheet, pjRow, pjHeaders, pjData[pjRow - 1], {
+      Poin: dapat.poin, PoinRinci: _teksSel(_teksRinci(dapat.rinci)),
+      PoinDipakai: pakai.poin, DiskonPoin: pakai.diskon,
       Tanggal: tgl,
       Pelanggan: pelanggan || 'Umum',
       Subtotal: subtotal,
@@ -3543,6 +3580,7 @@ function updatePenjualan(token, idPenjualan, data) {
     }
 
     logActivity(auth.user.username, 'UPDATE_PENJUALAN', id + ' Total baru: ' + total);
+    if (pakai.poin) SpreadsheetApp.flush();
     return { success: true, message: 'Penjualan berhasil diupdate', laba: labaKotor };
   } catch (err) {
     return { success: false, message: 'Error: ' + err.message };

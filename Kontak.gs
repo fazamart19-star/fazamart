@@ -10,7 +10,8 @@
  */
 
 const KONTAK_HEADERS = [
-  'IDKontak', 'Nama', 'Jenis', 'NoHP', 'Alamat', 'Catatan', 'Status', 'DibuatOleh', 'DibuatPada'
+  'IDKontak', 'Nama', 'Jenis', 'NoHP', 'Alamat', 'Catatan', 'Status', 'DibuatOleh', 'DibuatPada',
+  'Foto', 'KodeMember', 'KodeLama'  // kartu member (Member.gs)
 ];
 const KONTAK_JENIS = ['Pelanggan', 'Pemasok', 'Keduanya'];
 
@@ -23,6 +24,8 @@ function _sheetKontak() {
     sheet.getRange(1, 1, 1, KONTAK_HEADERS.length)
       .setFontWeight('bold').setBackground('#1f2937').setFontColor('#ffffff');
     sheet.setFrozenRows(1);
+  } else {
+    _pastikanKolom(sheet, KONTAK_HEADERS);
   }
   return sheet;
 }
@@ -105,6 +108,7 @@ function getKontak(token) {
 
   return _readOnly(() => {
     const rekap = _rekapKontak();
+    const poin = _poinSemua();
     const terdaftar = {};
     const kosong = { jual: 0, totalJual: 0, beli: 0, totalBeli: 0, piutang: 0, hutang: 0, terakhir: '' };
     const data = getAllData(SHEETS.KONTAK).map(c => {
@@ -113,7 +117,9 @@ function getKontak(token) {
       return Object.assign({}, kosong, rekap[k], {
         IDKontak: String(c.IDKontak), nama: String(c.Nama), Jenis: String(c.Jenis),
         NoHP: String(c.NoHP || ''), Alamat: String(c.Alamat || ''), Catatan: String(c.Catatan || ''),
-        Status: String(c.Status || 'Aktif')
+        Status: String(c.Status || 'Aktif'), FotoUrl: gambarUrl_(c.Foto, 400),
+        KodeMember: String(c.KodeMember || ''), KodeLama: String(c.KodeLama || ''),
+        Sejak: c.DibuatPada ? formatDate(c.DibuatPada) : '', poin: _hitungSaldo(poin[k]).saldo
       });
     }).sort((a, b) => a.nama.localeCompare(b.nama));
     // Nama di transaksi yang belum ada di daftar Kontak
@@ -171,7 +177,7 @@ function _idKontakBaru(jenis, terpakai) {
 function _barisKontak(id, data, username) {
   return [
     id, _teksSel(_rapikanNama(data.nama)), data.jenis, _teksSel(data.noHp), _teksSel(data.alamat),
-    _teksSel(data.catatan), 'Aktif', username, new Date()
+    _teksSel(data.catatan), 'Aktif', username, new Date(), '', _kodeMemberBaru(), ''
   ];
 }
 
@@ -195,9 +201,11 @@ function addKontak(token, data) {
 function _gantiNamaTransaksi(namaLama, namaBaru) {
   const kunci = _kunciNama(namaLama);
   if (!kunci) return;
-  [[SHEETS.PENJUALAN, 'Pelanggan'], [SHEETS.PEMBELIAN, 'Supplier'], [SHEETS.HUTANG_PIUTANG, 'Pihak']]
+  [[SHEETS.PENJUALAN, 'Pelanggan'], [SHEETS.PEMBELIAN, 'Supplier'], [SHEETS.HUTANG_PIUTANG, 'Pihak'],
+    [SHEETS.POIN_LOG, 'Nama']]
     .forEach(pasangan => {
       const sheet = getSheet(pasangan[0]);
+      if (!sheet) return;  // PoinLog baru ada setelah penukaran / koreksi pertama
       const values = sheet.getDataRange().getValues();
       const col = values[0].indexOf(pasangan[1]);
       if (col === -1) return;
@@ -249,9 +257,10 @@ function deleteKontak(token, idKontak) {
     const semua = getAllData(SHEETS.KONTAK);
     const i = semua.findIndex(c => String(c.IDKontak) === String(idKontak));
     if (i === -1) return { success: false, message: 'Kontak tidak ditemukan' };
-    if (_rekapKontak()[_kunciNama(semua[i].Nama)]) {
+    if (_rekapKontak()[_kunciNama(semua[i].Nama)] || _poinSemua()[_kunciNama(semua[i].Nama)]) {
       return { success: false, message: 'Kontak ini punya riwayat transaksi. Ubah statusnya jadi Nonaktif, atau gabungkan ke kontak lain.' };
     }
+    if (semua[i].Foto) trashGambarFile_(semua[i].Foto);
     sheet.deleteRow(i + 2);
     logActivity(auth.user.username, 'DELETE_KONTAK', idKontak + ' - ' + semua[i].Nama);
     return { success: true, message: 'Kontak berhasil dihapus' };
@@ -296,8 +305,11 @@ function gabungKontak(token, namaSumber, idTujuan, pilih) {
     _tulisKolomBaris(sheet, t + 2, headers, rowVals, {
       Jenis: String(tujuan.Jenis) === jenisSumber ? jenisSumber : 'Keduanya',
       NoHP: ambil('NoHP', pilih && pilih.noHp), Alamat: ambil('Alamat', pilih && pilih.alamat),
-      Catatan: _teksSel(catatan)
+      Catatan: _teksSel(catatan), Foto: _teksSel(isi(tujuan, 'Foto') || isi(sumber, 'Foto')),
+      // Kartu sumber yang sudah tercetak tetap terbuka, menampilkan kontak tujuan
+      KodeLama: [isi(tujuan, 'KodeLama'), isi(sumber, 'KodeMember'), isi(sumber, 'KodeLama')].filter(Boolean).join(',')
     });
+    if (isi(tujuan, 'Foto') && isi(sumber, 'Foto')) trashGambarFile_(sumber.Foto);
     if (sumber) sheet.deleteRow(s + 2);
     logActivity(auth.user.username, 'GABUNG_KONTAK', _rapikanNama(namaSumber) + ' → ' + tujuan.Nama);
     return { success: true, message: 'Digabung ke ' + tujuan.Nama };

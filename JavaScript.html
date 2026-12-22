@@ -373,7 +373,7 @@ function prefetchRequests(semuaMenu) {
   const reqs = [
     ['getDashboard', ['today']], ['getKondisiSaatIni', []],
     ['getPenjualan', [dari, '', false]], ['getPembelian', [dari, '', false]],
-    ['getInventory', []], ['getBarang', []], ['getKontak', []],
+    ['getInventory', []], ['getBarang', []], ['getKontak', []], ['getPoinInfo', []],
     ['getHutangPiutang', ['Hutang']], ['getHutangPiutang', ['Piutang']],
     ['getModal', []], ['getAsetTetap', []], ['getPemasukanLain', []], ['getPengeluaranLain', []],
     ['getLaporanKeuangan', [awalBulan, hariIni]],
@@ -969,6 +969,7 @@ function initApp() {
   queueLoad();
   renderQueueUi();
   if (saveQueue.jobs.length) queueKick(1500);
+  bukaHashMember();  // dibuka dari halaman QR member
 
   // SATU panggilan server untuk pengaturan + foto profil + dashboard (dulu 3 panggilan).
   // Dashboard dari cache (bila ada) dirender seketika; hasil bootstrap menggantikannya.
@@ -1024,6 +1025,7 @@ function showPage(page) {
     inventory: 'Inventory',
     barang: 'Daftar Barang',
     kontak: 'Kontak',
+    member: 'Member & Poin',
     'hutang-piutang': 'Hutang & Piutang',
     modal: 'Modal',
     'aset-tetap': 'Aset Tetap',
@@ -1043,6 +1045,7 @@ function showPage(page) {
     inventory: 'Pantau stok dan nilai persediaan',
     barang: 'Kelola master data barang',
     kontak: 'Pelanggan dan pemasok',
+    member: 'Promo poin, hadiah, dan penukaran',
     'hutang-piutang': 'Pantau hutang, piutang, dan angsuran',
     modal: 'Riwayat setoran modal usaha',
     'aset-tetap': 'Kendaraan & peralatan yang dibeli dari modal',
@@ -1063,6 +1066,7 @@ function showPage(page) {
     inventory: renderInventory,
     barang: renderBarang,
     kontak: renderKontak,
+    member: renderMemberPoin,
     'hutang-piutang': renderHutangPiutang,
     modal: renderModalPage,
     'aset-tetap': renderAsetTetap,
@@ -1114,6 +1118,7 @@ const ICO = {
   bars: '<path d="M5 20V10M12 20V4M19 20v-7"/>',
   trophy: '<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>',
   warn: '<path d="M12 3l10 18H2L12 3z"/><path d="M12 10v5M12 18v.01"/>',
+  gift: '<rect x="3" y="9" width="18" height="12" rx="2"/><path d="M3 13h18M12 9v12M12 9C9 9 7 7.6 7 6a2 2 0 0 1 4-.5L12 9zM12 9c3 0 5-1.4 5-3a2 2 0 0 0-4-.5L12 9z"/>',
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>'
 };
 function icoSvg(name, attrs) {
@@ -2063,12 +2068,13 @@ function renderKontakTable() {
   const data = _kontak.data.filter(cocok);
   const rows = data.map(c => `
     <tr>
-      <td style="min-width:180px"><div class="fw-600">${escapeHtml(c.nama)}${c.Status === 'Aktif' ? '' : ' <span class="badge neutral">Nonaktif</span>'}</div>
-        <div class="text-xs text-muted">${escapeHtml(c.IDKontak)}${c.Alamat ? ' · ' + escapeHtml(c.Alamat) : ''}</div>
-        ${c.Catatan ? `<div class="text-xs text-muted">${escapeHtml(c.Catatan)}</div>` : ''}</td>
-      <td>${escapeHtml(c.Jenis)}</td>
-      <td>${_waLink(c.NoHP)}</td>${kolom(c)}
+      <td style="min-width:200px"><div class="mb-nama">${avatarMember(c)}<div><div class="fw-600">${escapeHtml(c.nama)}${c.Status === 'Aktif' ? '' : ' <span class="badge neutral">Nonaktif</span>'}</div>
+        <div class="text-xs text-muted">${escapeHtml(c.IDKontak)} · ${escapeHtml(c.Jenis)}${c.Alamat ? ' · ' + escapeHtml(c.Alamat) : ''}</div>
+        ${c.Catatan ? `<div class="text-xs text-muted">${escapeHtml(c.Catatan)}</div>` : ''}</div></div></td>
+      <td>${_waLink(c.NoHP)}</td>
+      <td class="num fw-600">${isMember(c) ? fmtNum(c.poin || 0) : '-'}</td>${kolom(c)}
       <td class="row-actions">
+        ${isMember(c) ? `<button class="btn-sm btn-primary" onclick='showKartuMember(${jsArg(c.IDKontak)})'>Kartu</button>` : ''}
         <button class="btn-sm btn-secondary" onclick='showRiwayatKontak(${jsArg(c.nama)})'>Riwayat</button>
         ${isAdmin ? `<button class="btn-sm btn-secondary" onclick='showGabungModal(${jsArg(c.nama)})'>Gabung</button>
         <button class="btn-icon edit" onclick='showKontakModal(${jsArg(c.IDKontak)})' title="Edit">✎</button>
@@ -2077,8 +2083,8 @@ function renderKontakTable() {
     </tr>`).join('');
 
   let html = data.length
-    ? `<div class="card"><div class="table-wrap"><table class="table">
-        <thead><tr><th>Nama</th><th>Jenis</th><th>No. HP / WA</th>${kepala}<th></th></tr></thead>
+    ? `<div class="card"><div class="table-wrap"><table class="table kontak-tabel">
+        <thead><tr><th>Nama</th><th>No. HP / WA</th><th class="num">Poin</th>${kepala}<th></th></tr></thead>
         <tbody>${rows}</tbody></table></div></div>`
     : '<div class="card"><div class="empty-state"><div class="icon">👥</div>Belum ada kontak yang cocok</div></div>';
 
@@ -2116,6 +2122,10 @@ function showKontakModal(idKontak) {
       ${c ? `<div class="field"><label>Status</label><select id="kt_status">
         ${['Aktif', 'Nonaktif'].map(s => `<option ${s === c.Status ? 'selected' : ''}>${s}</option>`).join('')}
       </select></div>` : ''}
+      <div class="field full"><label>Foto</label><div class="foto-row"><div class="foto-preview" id="fotoPreview"></div><div class="foto-actions">
+        <input type="file" id="kt_foto" accept="image/*" hidden onchange="pilihGambar(this, 500)">
+        <button type="button" class="btn-secondary btn-sm" onclick="$('kt_foto').click()">Pilih foto</button>
+        <button type="button" class="btn-secondary btn-sm" id="fotoRemoveBtn" onclick="removeFoto()">Hapus foto</button></div></div></div>
       <div class="field full"><label>Alamat</label><input type="text" id="kt_alamat" value="${v('Alamat')}"></div>
       <div class="field full"><label>Catatan</label><textarea id="kt_catatan" rows="2">${v('Catatan')}</textarea></div>
     </div>
@@ -2124,6 +2134,8 @@ function showKontakModal(idKontak) {
       <button class="btn-primary" onclick='saveKontak(${jsArg(c ? c.IDKontak : '')})'>${c ? 'Simpan Perubahan' : 'Tambah Kontak'}</button>
     </div>
   `, { small: true });
+  _foto = { existingUrl: (c && c.FotoUrl) || '', pending: null, remove: false };
+  refreshFotoPreview();
 }
 
 // Jalankan aksi kontak (tambah/ubah/hapus/gabung/impor), tampilkan pesan, muat ulang daftar
@@ -2136,9 +2148,10 @@ async function _aksiKontak(args) {
   } else {
     showToast(res ? res.message : 'Error', 'danger');
   }
+  return res;
 }
 
-function saveKontak(idKontak) {
+async function saveKontak(idKontak) {
   const data = {
     nama: $('kt_nama').value.trim(),
     jenis: $('kt_jenis').value,
@@ -2148,7 +2161,17 @@ function saveKontak(idKontak) {
     status: $('kt_status') ? $('kt_status').value : 'Aktif'
   };
   if (!data.nama) { showToast('Nama wajib diisi', 'warning'); return; }
-  return _aksiKontak(idKontak ? ['updateKontak', idKontak, data] : ['addKontak', data]);
+  const foto = _foto;
+  const res = await _aksiKontak(idKontak ? ['updateKontak', idKontak, data] : ['addKontak', data]);
+  if (!res || !res.success || !(foto.pending || (foto.remove && foto.existingUrl))) return;
+  // Foto diproses setelah kontak tersimpan; gagal foto tidak membatalkan kontak
+  const id = idKontak || res.idKontak;
+  let f;
+  try {
+    f = await (foto.pending ? api('uploadFotoKontak', id, foto.pending.split(',')[1], 'image/jpeg') : api('hapusFotoKontak', id));
+  } catch (e) { f = { success: false, message: apiErrorMessage(e, 'koneksi terputus') }; }
+  if (f && !f.success) showToast('Kontak tersimpan, tapi foto gagal: ' + f.message, 'warning');
+  softReload(loadKontak);
 }
 
 function deleteKontakConfirm(id, nama) {
@@ -2198,7 +2221,7 @@ function renderGabungBanding(nama) {
   const catatan = [isi(t, 'Catatan'), isi(s, 'Catatan')].filter((v, i, a) => v && a.indexOf(v) === i).join('; ');
   $('gb_banding').innerHTML = `
     <div class="text-sm mt-3">Dipindah dari <b>${escapeHtml(nama)}</b>: ${fmtNum(s.jual || 0)} penjualan, ${fmtNum(s.beli || 0)} pembelian${
-      s.piutang ? ', piutang ' + fmtRp(s.piutang) : ''}${s.hutang ? ', hutang ' + fmtRp(s.hutang) : ''}.</div>
+      s.piutang ? ', piutang ' + fmtRp(s.piutang) : ''}${s.hutang ? ', hutang ' + fmtRp(s.hutang) : ''}${s.poin ? ', ' + fmtPoin(s.poin) : ''}.</div>
     <table class="gb-tabel">${baris('No. HP', 'NoHP', 'gb_hp')}${baris('Alamat', 'Alamat', 'gb_alamat')}${
       catatan ? `<tr><th>Catatan</th><td>${escapeHtml(catatan)}</td></tr>` : ''}</table>`;
 }
@@ -2265,6 +2288,7 @@ function namaKanonik(nama) {
 }
 
 function cekKontakBaru(j) {
+  if (j === 'pj') poinFormCek();
   const btn = $(j + '_kontakBaru');
   const inp = $(KONTAK_FORM[j].input);
   if (!btn || !inp) return;
@@ -3173,12 +3197,13 @@ async function showEditPenjualanModal(id) {
   setTimeout(() => {
     if ($('pj_tanggal')) $('pj_tanggal').value = res.header.Tanggal || todayStr();
     if ($('pj_pelanggan')) $('pj_pelanggan').value = res.header.Pelanggan || '';
-    if ($('pj_diskon')) $('pj_diskon').value = res.header.Diskon || 0;
+    if ($('pj_diskon')) $('pj_diskon').value = (res.header.Diskon || 0) - (res.header.DiskonPoin || 0);  // potongan poin diisi terpisah
     if ($('pj_biaya')) $('pj_biaya').value = res.header.BiayaLain || 0;
     if ($('pj_bayar')) $('pj_bayar').value = res.header.TotalBayar || 0;
     if ($('pj_metode')) $('pj_metode').value = res.header.MetodeBayar || 'Tunai';
     if ($('pj_catatan')) $('pj_catatan').value = res.header.Catatan || '';
     renderPenjualanItems();
+    poinFormCek(res.header.PoinDipakai || 0, res.header.TanpaPoin);
   }, 50);
 }
 
@@ -3188,6 +3213,7 @@ function buildPenjualanFormHtml(opts) {
       <div class="field"><label>Tanggal *</label><input type="date" id="pj_tanggal" value="${todayStr()}"></div>
       <div class="field"><label>Pelanggan</label><input type="text" id="pj_pelanggan" placeholder="Ketik nama (kosong = Umum)" list="pj_kontakList" autocomplete="off" oninput="cekKontakBaru('pj')">${kontakExtraHtml('pj')}</div>
     </div>
+    <div class="pf-box" id="pj_poinBox" hidden></div>
     <div class="mt-4">
       <label class="fw-600">Item Penjualan</label>
       <div class="text-xs text-muted mb-2">💡 Tip: Subtotal bisa diedit langsung. Sistem akan menyesuaikan harga jual.</div>
@@ -3206,6 +3232,7 @@ function buildPenjualanFormHtml(opts) {
     <div class="totals-box">
       <div class="total-row"><span>Subtotal</span><span class="num" id="pj_subtotal">Rp 0</span></div>
       <div class="total-row"><span>Diskon</span><span class="num" id="pj_diskon_disp">- Rp 0</span></div>
+      <div class="total-row" id="pj_poin_row" hidden><span id="pj_poin_lbl">Potongan poin</span><span class="num" id="pj_poin_disp">- Rp 0</span></div>
       <div class="total-row"><span>Biaya Lain</span><span class="num" id="pj_biaya_disp">Rp 0</span></div>
       <div class="total-row grand"><span>TOTAL</span><span class="num" id="pj_total">Rp 0</span></div>
       <div class="total-row" style="color:var(--danger); margin-top:6px;"><span>Sisa Tagihan</span><span class="num" id="pj_sisa">Rp 0</span></div>
@@ -3313,7 +3340,8 @@ function calcPenjualanTotal() {
   }, 0);
   const diskon = Number(($('pj_diskon') || {}).value) || 0;
   const biaya = Number(($('pj_biaya') || {}).value) || 0;
-  const total = subtotal - diskon + biaya;
+  const potPoin = poinFormPotongan(subtotal, diskon, biaya);
+  const total = subtotal - diskon - potPoin + biaya;
   const bayar = Number(($('pj_bayar') || {}).value) || 0;
   const sisa = total - bayar;
   if ($('pj_subtotal')) $('pj_subtotal').textContent = fmtRp(subtotal);
@@ -3321,6 +3349,12 @@ function calcPenjualanTotal() {
   if ($('pj_biaya_disp')) $('pj_biaya_disp').textContent = fmtRp(biaya);
   if ($('pj_total')) $('pj_total').textContent = fmtRp(total);
   if ($('pj_sisa')) $('pj_sisa').textContent = fmtRp(sisa);
+  if ($('pj_poin_row')) {
+    $('pj_poin_row').hidden = !potPoin;
+    $('pj_poin_lbl').textContent = 'Potongan ' + fmtPoin(_pf.pakai);
+    $('pj_poin_disp').textContent = '- ' + fmtRp(potPoin);
+  }
+  poinFormDapat(sisa);
 }
 
 async function savePenjualan() {
@@ -3351,7 +3385,10 @@ async function savePenjualan() {
   if (diskonInput < 0 || biayaInput < 0 || (Number($('pj_bayar').value) || 0) < 0) {
     showToast('Diskon, biaya, dan bayar tidak boleh negatif', 'warning'); return;
   }
-  if (diskonInput > subtotalInput + biayaInput) { showToast('Diskon melebihi total penjualan', 'warning'); return; }
+  const potPoin = poinFormPotongan(subtotalInput, diskonInput, biayaInput);
+  if (diskonInput + potPoin > subtotalInput + biayaInput) { showToast('Diskon melebihi total penjualan', 'warning'); return; }
+  if (_pf.member && _pf.mau > 0 && !_pf.siap) { showToast('Saldo poin belum terbaca. Tunggu sebentar atau tekan Coba lagi.', 'warning'); return; }
+  if (potPoin && _pf.pakai < _poin.pengaturan.minimal) { showToast('Minimal pemakaian ' + fmtPoin(_poin.pengaturan.minimal), 'warning'); return; }
   const data = {
     tanggal: $('pj_tanggal').value,
     pelanggan: namaKanonik($('pj_pelanggan').value),
@@ -3360,7 +3397,8 @@ async function savePenjualan() {
     biayaLain: Number($('pj_biaya').value) || 0,
     totalBayar: Number($('pj_bayar').value) || 0,
     metodeBayar: $('pj_metode').value,
-    catatan: $('pj_catatan').value.trim()
+    catatan: $('pj_catatan').value.trim(),
+    poinDipakai: potPoin ? _pf.pakai : 0
   };
   // Edit (admin): tetap menunggu server (rollback stok lama + alokasi ulang)
   if (window.penjualanEditId) {
@@ -3382,16 +3420,17 @@ async function savePenjualan() {
   // stok lokal langsung dikurangi supaya penjualan berikutnya dicek dengan stok yang benar.
   const cid = clientId('PJ');
   data.clientId = cid;
-  const total = subtotalInput - data.diskon + data.biayaLain;
+  const total = subtotalInput - data.diskon - potPoin + data.biayaLain;
   const sisa = total - data.totalBayar;
   const stokDelta = {};
   Object.keys(qtyPerKode).forEach(k => { stokDelta[k] = -qtyPerKode[k]; });
   const header = {
     IDPenjualan: cid, Tanggal: data.tanggal || todayStr(), Pelanggan: data.pelanggan || 'Umum',
-    Subtotal: subtotalInput, Diskon: data.diskon, BiayaLain: data.biayaLain, Total: total,
+    Subtotal: subtotalInput, Diskon: data.diskon + potPoin, BiayaLain: data.biayaLain, Total: total,
     TotalHPP: null, LabaKotor: null, TotalBayar: data.totalBayar, SisaTagihan: sisa,
     StatusBayar: sisa > 0 ? 'Belum Lunas' : 'Lunas', MetodeBayar: data.metodeBayar, Catatan: data.catatan,
-    DibuatOleh: state.user.username, StatusRecord: 'Aktif', _pending: true
+    DibuatOleh: state.user.username, StatusRecord: 'Aktif', _pending: true,
+    Poin: poinFormDapat(sisa), PoinDipakai: data.poinDipakai, DiskonPoin: potPoin
   };
   const detail = items.map((it, i) => ({
     IDPenjualan: cid, NoUrut: i + 1, KodeBarang: it.kodeBarang, NamaBarang: it.namaBarang,
@@ -3424,6 +3463,7 @@ async function reopenPenjualan(data) {
   $('pj_metode').value = data.metodeBayar || 'Tunai';
   $('pj_catatan').value = data.catatan || '';
   renderPenjualanItems();
+  poinFormCek(data.poinDipakai || 0);
 }
 
 queueHandlers.penjualan = {
@@ -3434,10 +3474,16 @@ queueHandlers.penjualan = {
     else if ($('penjualanBody')) softReload(loadPenjualan);  // ulangan yang sudah tercatat (tanpa row)
     // Resi yang masih terbuka: tanda "menyimpan…" diganti status tersimpan
     const note = $('receiptPending');
-    if (note && note.getAttribute('data-id') === job.cid) note.textContent = '✓ Tersimpan di server';
+    if (note && note.getAttribute('data-id') === job.cid) {
+      note.textContent = '✓ Tersimpan di server';
+      const h = res.resi && res.resi.header;  // poin pasti dari server
+      if (h && $('receiptPoin')) $('receiptPoin').innerHTML = _resiPoin(h);
+    }
+    poinFormSegarkan();
   },
   failed(job) {
     refreshBarangCache();
+    poinFormSegarkan();
     if ($('penjualanBody')) renderPenjualanTable();
     const note = $('receiptPending');
     if (note && note.getAttribute('data-id') === job.cid) {
@@ -3501,6 +3547,10 @@ async function showResi(id) {
 
 // Tampilkan resi dari data yang sudah ada (tanpa panggilan server). Setelah simpan penjualan
 // baru, data resi ikut dikirim addPenjualan → resi langsung muncul tanpa loading kedua.
+function _resiPoin(h) {
+  return Number(h.Poin) > 0 ? '⭐ Anda mendapat ' + fmtPoin(h.Poin) : '';
+}
+
 function renderResi(header, detail, settings, opts) {
   const h = header;
   const pending = opts && opts.pending;
@@ -3532,13 +3582,15 @@ function renderResi(header, detail, settings, opts) {
       <div class="receipt-items">${itemRows}</div>
       <div class="receipt-totals">
         <div class="row"><span>Subtotal</span><span>${fmtRp(h.Subtotal)}</span></div>
-        ${Number(h.Diskon) > 0 ? `<div class="row"><span>Diskon</span><span>- ${fmtRp(h.Diskon)}</span></div>` : ''}
+        ${Number(h.Diskon) - Number(h.DiskonPoin || 0) > 0 ? `<div class="row"><span>Diskon</span><span>- ${fmtRp(h.Diskon - (h.DiskonPoin || 0))}</span></div>` : ''}
+        ${Number(h.DiskonPoin) > 0 ? `<div class="row"><span>Potongan ${fmtPoin(h.PoinDipakai)}</span><span>- ${fmtRp(h.DiskonPoin)}</span></div>` : ''}
         ${Number(h.BiayaLain) > 0 ? `<div class="row"><span>Biaya Lain</span><span>${fmtRp(h.BiayaLain)}</span></div>` : ''}
         <div class="row grand"><span>TOTAL</span><span>${fmtRp(h.Total)}</span></div>
         <div class="row"><span>Bayar (${escapeHtml(h.MetodeBayar)})</span><span>${fmtRp(h.TotalBayar)}</span></div>
         ${Number(h.SisaTagihan) > 0 ? `<div class="row" style="color:#b91c1c"><span>Sisa</span><span>${fmtRp(h.SisaTagihan)}</span></div>` : ''}
       </div>
       <div class="receipt-footer">
+        <div class="fw-600" id="receiptPoin">${_resiPoin(h)}</div>
         <div>${escapeHtml(s.headerResi || 'Terima kasih telah berbelanja!')}</div>
         ${s.footerResi ? `<div style="margin-top:4px;">${escapeHtml(s.footerResi)}</div>` : ''}
       </div>
@@ -4038,9 +4090,7 @@ function teksRekap(d, catatan) {
 }
 
 function waRekap() {
-  let hp = String(_rekap.data.noHp || '').replace(/\D/g, '');
-  if (hp.charAt(0) === '0') hp = '62' + hp.slice(1);
-  window.open('https://wa.me/' + (hp.length >= 8 ? hp : '') + '?text=' + encodeURIComponent(teksRekap(_rekap.data, _rkCatatan())), '_blank', 'noopener');
+  _waKirim(_rekap.data.noHp, teksRekap(_rekap.data, _rkCatatan()));
 }
 
 async function bagikanRekap() {

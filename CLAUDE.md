@@ -13,15 +13,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | [Code.gs](Code.gs) | Backend: all server-side logic — auth, CRUD for every entity, FIFO inventory, dashboard aggregation |
 | [Insight.gs](Insight.gs) | Dashboard insight (baca saja): tagihan > 30 hari, margin, stok macet, pelanggan hilang, target/proyeksi, daftar belanja, perkiraan kas, deret 14 hari & omzet per kategori untuk grafik — dipanggil `_getDashboard` sebagai `data.insight` |
 | [Kontak.gs](Kontak.gs) | Pelanggan & pemasok: sheet `Kontak`, rekap per nama, ganti nama / gabung / impor |
+| [Member.gs](Member.gs) | Membership: poin (promo, saldo, pakai, hangus), hadiah, tukar hadiah, kartu QR; `getMember(kode)` = isi halaman QR (publik) |
 | [Api.gs](Api.gs) | Web App entry points: `doPost` (JSON API for GitHub Pages, whitelist `_apiFns()`) and `doGet` (`?health=1` JSON, otherwise the HtmlService app) |
 | [ApiClient.html](ApiClient.html) | Client bridge `serverApi.call(fn, ...args)`: `fetch` to `/exec` when `window.FM_CONFIG.apiUrl` is set (Pages), else `google.script.run` (old link) |
 | [Setup.gs](Setup.gs) | One-time setup: creates sheet tabs, headers, default admin, and default settings; also handles schema migrations |
 | [Index.html](Index.html) | HTML shell: login page + app shell layout (sidebar nav, page containers). Includes Stylesheet and JavaScript via `<?!= include('...') ?>` |
 | [JavaScript.html](JavaScript.html) | All frontend JS: state, API calls via `callApi` → `serverApi`, SPA routing, all page rendering functions |
+| [MemberUi.html](MemberUi.html) | Frontend member: kartu, cari member, tukar hadiah, halaman Member & Poin, kotak poin di form Penjualan (dimuat setelah JavaScript.html) |
+| [KartuMember.html](KartuMember.html), [QrCode.html](QrCode.html) | Tampilan kartu member & pembuat QR tanpa pustaka; dipakai aplikasi dan `pages/member.html` |
 | [Stylesheet.html](Stylesheet.html) | All CSS (custom variables, dark theme, components) |
 | [LoginAssets.html](LoginAssets.html) | Login hero photo + logo as inline base64 CSS |
 | [tools/build-pages.js](tools/build-pages.js) | Builds `_site/` for GitHub Pages: expands includes, injects `FM_CONFIG` from `pages.config.json`, inserts `pages/head.html`, copies `assets/` + `pages/`, syntax-checks inline scripts |
-| `pages/` | `head.html` (PWA tags), `manifest.webmanifest`, `sw.js` (Pages only) |
+| `pages/` | `member.html` (halaman yang terbuka saat QR discan, tanpa login; boleh `include` dan `__API_URL__`), `head.html` (PWA tags), `manifest.webmanifest`, `sw.js` (Pages only) |
 | `assets/icons/` | PWA icons + favicon |
 | [.github/workflows/pages.yml](.github/workflows/pages.yml) | Build + deploy Pages on push to `main` (two separate jobs) |
 
@@ -90,6 +93,13 @@ All functions exposed to the frontend are plain GAS global functions, called wit
 
 **Kontak**: transactions keep the *name* (`Penjualan.Pelanggan`, `Pembelian.Supplier`, `HutangPiutang.Pihak`); no contact ID is stored on them. A `Kontak` row is matched by `_kunciNama` (case/space-insensitive; `Umum`/`-` are never contacts), so names must stay unique, and rename/merge must rewrite all three columns (`_gantiNamaTransaksi`). The sheet is created on first write (`_sheetKontak`). Forms use a native `<datalist>` plus `namaKanonik`. **Rekap pengingat** (`getRekapKontak` → `showRekap`): sent to the customer, so never include HPP/laba; the image is drawn on a canvas (`_rkLukis`) and the print/PDF document is `rekapPrintDoc` — change both together.
 
+**Member & poin** (`Member.gs`): member = kontak aktif berjenis Pelanggan/Keduanya. Balance is ALWAYS computed (`_poinSemua` → `_hitungSaldo`), never stored: `+ Penjualan.PoinRinci` (`"8@2027-06-30;2@…"`, amount@expiry per promo) `− Penjualan.PoinDipakai ± PoinLog` (Tukar/Koreksi), matched by `_kunciNama`, soonest-expiring points consumed first. So edit/delete nota, rename and merge need no extra bookkeeping (`_gantiNamaTransaksi` includes `PoinLog`).
+- Promo rules live in `PromoPoin` (scope semua/kategori/barang, basis nilai/jumlah, minimal, kelipatan → poin, cap per nota, validity in **days**). Several promos add up. The formula exists twice: `_hitungPromo` (server, authoritative) and `poinPromo` (MemberUi, estimate) — change both. Nota hutang, "Umum" and non-members earn 0; a nota that uses points earns 0 unless `dapatSaatPakai`. `Poin === ''` marks a nota from before the feature: it never earns, even when edited.
+- Paying with points is recorded as discount: `Penjualan.Diskon` **already includes** `DiskonPoin`, so the `_lk*` formulas are untouched. `data.diskon` from the form is the manual part only. `addPenjualan`/`updatePenjualan` re-check balance and eligible items inside the lock (`_pakaiPoin`) and flush before releasing it.
+- `_konfigPoin()` caches promo + settings (+ column positions) in CacheService so saving a sale stays fast; every write to promo, point settings or Barang must call `_buangKonfigPoin()`.
+- `getMember` is the only public read. Never add address, notes, full phone, debts, HPP or profit to it. The QR holds `member.html#<KodeMember>`; `KodeLama` keeps cards of merged contacts working, `resetKodeMember` kills both.
+- `tukarHadiah` uses `clientId('TK')` + `ulang` like the save queue, so a retry never takes points twice.
+
 **Roles**: `'Admin'` and `'User'`. Admin-only operations (add/edit/delete barang, user management, settings) call `checkAuth(token, 'Admin')`.
 
 ### Frontend (JavaScript.html)
@@ -115,6 +125,7 @@ Defined in `Setup.gs → initialSetup()`. Key sheets:
 - **Pembelian / Penjualan**: transaction headers with soft-delete columns (StatusRecord, DiubahOleh, DiubahPada, DihapusOleh, DihapusPada)
 - **InventoryLot**: IDLot, KodeBarang, QtyAwal, SisaQty, HargaBeli, IDPembelian, Status
 - **HutangPiutang / Angsuran**: tracks payables/receivables and installment payments
+- **PromoPoin / Hadiah / PoinLog**: point promos, gift catalogue, redemptions & manual corrections (created on first use)
 - **CekHarian / CekHarianDetail**: daily physical stock/cash reconciliation
 - **AsetTetap**: IDAset, Nama, Kategori, TanggalBeli, HargaBeli, Status, TanggalJual, HargaJual, LabaRugiJual, Pembeli
 

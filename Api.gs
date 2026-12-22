@@ -60,6 +60,27 @@ function _apiFns() {
     gabungKontak:          { fn: gabungKontak, auth: 'Admin' },
     imporKontak:           { fn: imporKontak, auth: 'Admin' },
 
+    // Member, poin, hadiah (Member.gs). getMember = halaman QR, tanpa login.
+    getMember:             { fn: getMember, auth: 'public' },
+    getMemberDetail:       { fn: getMemberDetail, auth: 'user' },
+    getFotoKontak:         { fn: getFotoKontak, auth: 'user' },
+    getSaldoPoin:          { fn: getSaldoPoin, auth: 'user' },
+    getPoinInfo:           { fn: getPoinInfo, auth: 'user' },
+    getPenukaran:          { fn: getPenukaran, auth: 'user' },
+    buatKartuMember:       { fn: buatKartuMember, auth: 'user' },
+    resetKodeMember:       { fn: resetKodeMember, auth: 'Admin' },
+    uploadFotoKontak:      { fn: uploadFotoKontak, auth: 'user' },
+    hapusFotoKontak:       { fn: hapusFotoKontak, auth: 'Admin' },
+    savePromo:             { fn: savePromo, auth: 'user' },
+    deletePromo:           { fn: deletePromo, auth: 'user' },
+    savePengaturanPoin:    { fn: savePengaturanPoin, auth: 'user' },
+    saveHadiah:            { fn: saveHadiah, auth: 'user' },
+    uploadGambarHadiah:    { fn: uploadGambarHadiah, auth: 'user' },
+    deleteHadiah:          { fn: deleteHadiah, auth: 'user' },
+    tukarHadiah:           { fn: tukarHadiah, auth: 'user' },
+    batalTukar:            { fn: batalTukar, auth: 'Admin' },
+    koreksiPoin:           { fn: koreksiPoin, auth: 'Admin' },
+
     // Pembelian
     addPembelian:          { fn: addPembelian, auth: 'user' },
     getPembelian:          { fn: getPembelian, auth: 'user' },

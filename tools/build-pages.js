@@ -8,6 +8,7 @@
  *  3. pages/head.html (tag PWA: manifest, ikon, theme-color, registrasi service worker)
  *     disisipkan sebelum </head>.
  *  4. assets/ disalin ke _site/assets/, file lain di pages/ disalin ke root _site/.
+ *     pages/*.html (mis. member.html, halaman kartu QR) juga boleh memakai include dan __API_URL__.
  *     Teks __BUILD_VERSION__ di file yang disalin diganti hash build (cache service worker).
  *
  * Tanpa dependensi: cukup `node tools/build-pages.js`.
@@ -130,6 +131,13 @@ function main() {
   if (fs.existsSync(PAGES_DIR)) {
     for (const name of fs.readdirSync(PAGES_DIR)) {
       if (name === 'head.html') continue;
+      if (/\.html$/i.test(name)) {
+        const page = stamp(expandIncludes(readText(path.join(PAGES_DIR, name)), 0)).split('__API_URL__').join(apiUrl);
+        if (SCRIPTLET_RE.test(page)) fail('Masih ada scriptlet di pages/' + name);
+        checkInlineScripts(page);
+        fs.writeFileSync(path.join(OUT, name), page);
+        continue;
+      }
       copyEntry(path.join(PAGES_DIR, name), path.join(OUT, name), stamp);
     }
   }

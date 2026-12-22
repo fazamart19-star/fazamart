@@ -1,0 +1,66 @@
+<style>
+/* ===== KARTU MEMBER (dipakai aplikasi dan pages/member.html) ===== */
+.km-wrap { container-type: inline-size; width: 100%; max-width: 460px; margin: 0 auto; }
+.km { position: relative; overflow: hidden; aspect-ratio: 1.586; border-radius: 4.6cqw; padding: 5cqw 5.4cqw; color: #fff;
+  background: linear-gradient(135deg, #16264d 0%, #0f1b33 58%, #0a1326 100%); box-shadow: 0 18px 40px -14px rgba(15, 27, 51, .55);
+  display: grid; grid-template-rows: auto 1fr auto; font-family: 'Plus Jakarta Sans', system-ui, sans-serif; line-height: 1.25; }
+.km::before { content: ''; position: absolute; width: 78cqw; height: 78cqw; border-radius: 50%; right: -34cqw; top: -46cqw;
+  background: radial-gradient(circle at 35% 65%, #ff8a4c, #f26522 55%, #c94a0c); }
+.km::after { content: ''; position: absolute; width: 88cqw; height: 88cqw; border-radius: 50%; right: -39cqw; top: -51cqw; border: .35cqw solid rgba(255, 255, 255, .28); }
+.km > * { position: relative; z-index: 1; }
+.km-atas { display: flex; align-items: center; gap: 2.4cqw; }
+.km-atas img { width: 9.5cqw; height: 9.5cqw; border-radius: 2.4cqw; background: #fff; object-fit: cover; }
+.km-toko { font-size: 4.1cqw; font-weight: 800; letter-spacing: -.01em; }
+.km-toko small { display: block; font-size: 2.35cqw; font-weight: 600; letter-spacing: .16em; color: #ffb48c; }
+.km-tengah { display: flex; align-items: center; gap: 3.4cqw; min-width: 0; padding-right: 33cqw; }
+.km-foto { flex: none; width: 17cqw; height: 17cqw; border-radius: 50%; border: .7cqw solid #f26522; background: #24365f; overflow: hidden;
+  display: grid; place-items: center; font-size: 7.4cqw; font-weight: 800; }
+.km-foto img { width: 100%; height: 100%; object-fit: cover; }
+.km-nama { font-size: 5cqw; font-weight: 800; line-height: 1.15; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.km-sejak { font-size: 2.6cqw; color: #a9b6d3; margin-top: .8cqw; }
+.km-bawah { display: flex; align-items: flex-end; }
+.km-bawah > div { min-width: 0; }
+.km-label { font-size: 2.35cqw; font-weight: 600; letter-spacing: .12em; color: #a9b6d3; text-transform: uppercase; }
+.km-poin { font-size: 8.4cqw; font-weight: 800; line-height: 1; letter-spacing: -.02em; margin-top: .8cqw; }
+.km-poin small { font-size: 3.2cqw; font-weight: 700; color: #ffb48c; letter-spacing: 0; }
+.km-qr { position: absolute !important; right: 5.4cqw; bottom: 5cqw; width: 29cqw; background: #fff; color: #0f1b33; border-radius: 2.6cqw; padding: 1cqw 1cqw 1.6cqw; text-align: center; }
+.km-qr svg { display: block; width: 100%; height: auto; }
+.km-qr span { font-size: 2.9cqw; font-weight: 800; letter-spacing: .06em; }
+</style>
+<script>
+// Bagian kartu member yang sama di aplikasi dan halaman QR
+(function () {
+  'use strict';
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function angka(n) { return (Number(n) || 0).toLocaleString('id-ID'); }
+  function tgl(s) {
+    var m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return m ? Number(m[3]) + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'][m[2] - 1] + ' ' + m[1] : '';
+  }
+  // Uraian aturan promo dalam satu kalimat, mis. "Setiap belanja Rp 20.000 dapat 1 poin, minimal Rp 50.000"
+  function promo(p) {
+    var rp = p.dasar === 'nilai';
+    function n(v) { return (rp ? 'Rp ' : '') + angka(v) + (rp ? '' : ' barang'); }
+    return 'Setiap ' + (rp ? 'belanja ' : 'beli ') + n(p.kelipatan) + ' dapat ' + angka(p.poin) + ' poin' +
+      (p.minimal > 0 && p.minimal !== p.kelipatan ? ', minimal ' + n(p.minimal) : '');
+  }
+  // m = { nama, nomor, fotoUrl, sejak }
+  function kartu(m, saldo, url, logo, toko) {
+    var ini = esc(String(m.nama || '?').charAt(0).toUpperCase());
+    return '<div class="km-wrap"><div class="km">' +
+      '<div class="km-atas">' + (logo ? '<img src="' + esc(logo) + '" alt="">' : '') +
+        '<div class="km-toko">' + esc(toko || 'Faza Mart') + '<small>KARTU MEMBER</small></div></div>' +
+      '<div class="km-tengah"><div class="km-foto">' + (m.fotoUrl
+        ? '<img src="' + esc(m.fotoUrl) + '" referrerpolicy="no-referrer" alt="" data-ini="' + ini + '" onerror="this.parentNode.textContent=this.getAttribute(\'data-ini\')">' : ini) + '</div>' +
+        '<div><div class="km-nama">' + esc(m.nama) + '</div>' + (m.sejak ? '<div class="km-sejak">Member sejak ' + tgl(m.sejak) + '</div>' : '') + '</div></div>' +
+      '<div class="km-bawah"><div><div class="km-label">Poin saya</div><div class="km-poin">' + angka(saldo) + ' <small>poin</small></div></div></div>' +
+      '<div class="km-qr">' + window.qrSvg(url) + '<span>' + esc(m.nomor) + '</span></div>' +
+      '</div></div>';
+  }
+  window.fmMember = { esc: esc, angka: angka, tgl: tgl, promo: promo, kartu: kartu };
+})();
+</script>

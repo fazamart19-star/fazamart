@@ -1,0 +1,850 @@
+<script>
+// ===== MEMBER, POIN, HADIAH =====
+// Server: Member.gs. Kartu & QR: KartuMember.html + QrCode.html (dipakai bersama pages/member.html).
+const MEMBER_URL = 'https://fazamart19-star.github.io/fazamart/member.html#';
+const POIN_MASA_BAWAAN = 365;
+let _poin = { promo: [], hadiah: [], pengaturan: { nilai: 0, minimal: 0, cakupan: 'semua', daftar: [], dapatSaatPakai: false } };
+let _km = null;        // jendela kartu yang terbuka: { c, cara, detail }
+let _tukar = null;     // jendela tukar hadiah: { c, cara, saldo, h, cid }
+let _mbTab = 'promo';  // 'promo' | 'hadiah' | 'penukaran' | 'pengaturan'
+
+function isMember(c) { return c.Jenis !== 'Pemasok' && c.Status === 'Aktif'; }
+function fmtPoin(n) { return fmMember.angka(n) + ' poin'; }
+function avatarMember(c, cls) { return `<span class="mb-av ${cls || ''}">${avatarHtml(c.nama, c.FotoUrl)}</span>`; }
+
+// Promo, hadiah, pengaturan: dari cache bila segar, selain itu ambil di belakang layar
+async function muatPoinInfo() {
+  const key = cacheKey('getPoinInfo', []);
+  const hit = cacheGet(key);
+  if (hit && hit.v && hit.v.success) _poin = hit.v;
+  if (hit && Date.now() - hit.t < CACHE_FRESH_MS) return;
+  const res = await apiSilent('getPoinInfo');
+  if (res && res.success) { cacheSet(key, res); _poin = res; }
+}
+
+async function muatKontakMember(paksa) {
+  const key = cacheKey('getKontak', []);
+  const hit = cacheGet(key);
+  if (!paksa && hit && hit.v && hit.v.success) { _kontak = hit.v; return; }
+  const res = await apiSilent('getKontak');
+  if (res && res.success) { cacheSet(key, res); _kontak = res; }
+}
+
+// ----- Aturan barang (promo & pengaturan) -----
+function _dalamCakupan(a, b) {
+  return a.cakupan === 'barang' ? a.daftar.indexOf(String(b.KodeBarang)) !== -1
+    : a.cakupan === 'kategori' ? a.daftar.indexOf(String(b.Kategori || '')) !== -1 : true;
+}
+
+function uraiCakupan(a) {
+  if (a.cakupan === 'semua') return 'Semua barang';
+  const nama = a.cakupan === 'kategori' ? a.daftar
+    : a.daftar.map(k => (state.barangCache.find(b => String(b.KodeBarang) === k) || { NamaBarang: k }).NamaBarang);
+  return (a.cakupan === 'kategori' ? 'Kategori ' : '') + nama.slice(0, 4).join(', ') + (nama.length > 4 ? ' dan ' + (nama.length - 4) + ' lainnya' : '');
+}
+
+// Perkiraan poin satu nota. Rumus sama dengan _hitungPromo di Member.gs; angka akhir tetap dari server.
+function poinPromo(items, tgl) {
+  return _poin.promo.reduce((s, p) => {
+    if (p.status !== 'Aktif' || (p.mulai && tgl < p.mulai) || (p.selesai && tgl > p.selesai) || !(p.kelipatan > 0)) return s;
+    const total = items.filter(it => _dalamCakupan(p, _barangItem(it)))
+      .reduce((n, it) => n + (p.dasar === 'jumlah' ? Number(it.qty) || 0 : Number(it.subTotal) || 0), 0);
+    if (!(total > 0) || total + 1e-6 < p.minimal) return s;
+    const n = Math.floor(total / p.kelipatan + 1e-6) * p.poin;
+    return s + (p.maksNota > 0 ? Math.min(n, p.maksNota) : n);
+  }, 0);
+}
+function _barangItem(it) { return state.barangCache.find(b => b.KodeBarang === it.kodeBarang) || { KodeBarang: it.kodeBarang }; }
+
+// ===== CARI MEMBER (QR dari alat scan, nomor, No. HP, nama) =====
+function cariMember(q) {
+  q = String(q || '').trim();
+  const kode = (q.match(/(?:#|^)([a-r]{16})$/i) || [])[1];
+  if (kode) {
+    const k = kode.toLowerCase();
+    return { cara: 'QR', hasil: _kontak.data.filter(c => isMember(c) && (c.KodeMember === k || String(c.KodeLama || '').split(',').indexOf(k) !== -1)) };
+  }
+  const t = q.toLowerCase(), d = q.replace(/\D/g, '').replace(/^62/, '0');
+  if (!t) return { cara: 'Manual', hasil: [] };
+  const angkaSaja = /^[\d\s+().-]+$/.test(q);
+  return {
+    cara: 'Manual',
+    hasil: _kontak.data.filter(c => isMember(c) && (c.nama.toLowerCase().includes(t) || c.IDKontak.toLowerCase().includes(t) ||
+      (angkaSaja && d.length >= 3 && String(c.NoHP || '').replace(/\D/g, '').replace(/^62/, '0').includes(d))))
+  };
+}
+
+// aksi: 'kartu' (buka detail member) | 'tukar' (lanjut memilih hadiah)
+function cariMemberHtml(aksi) {
+  return `<div class="mb-cari">
+    <input type="search" class="search-input" id="mbCari_${aksi}" autocomplete="off" aria-label="Cari member" placeholder="Nomor member, No. HP, nama, atau scan QR"
+      oninput="renderCariMember('${aksi}')" onkeydown="if (event.key === 'Enter') { event.preventDefault(); cariMemberEnter('${aksi}'); }">
+    <div class="mb-hasil" id="mbHasil_${aksi}" aria-live="polite"></div></div>`;
+}
+
+function renderCariMember(aksi) {
+  const q = $('mbCari_' + aksi).value.trim();
+  const r = cariMember(q);
+  $('mbHasil_' + aksi).innerHTML = !q ? '' : r.hasil.length
+    ? r.hasil.slice(0, 8).map(c => `<button type="button" class="mb-baris" onclick='pilihMember("${aksi}", ${jsArg(c.IDKontak)}, "${r.cara}")'>
+        ${avatarMember(c)}<span><b>${escapeHtml(c.nama)}</b><small>${escapeHtml(c.IDKontak)}${c.NoHP ? ' · ' + escapeHtml(c.NoHP) : ''}</small></span><b class="mb-poin">${fmtPoin(c.poin)}</b></button>`).join('') +
+      (r.hasil.length > 8 ? `<div class="text-xs text-muted">${r.hasil.length - 8} lainnya. Ketik lebih lengkap.</div>` : '')
+    : `<div class="text-sm text-muted">${r.cara === 'QR' ? 'Kartu ini tidak dikenali atau sudah diganti.' : 'Tidak ada member yang cocok. Daftarkan dulu di menu Kontak.'}</div>`;
+}
+
+// Alat scan QR mengetik isi QR lalu menekan Enter
+async function cariMemberEnter(aksi) {
+  const el = $('mbCari_' + aksi);
+  let r = cariMember(el.value);
+  if (r.cara === 'QR' && !r.hasil.length) { await muatKontakMember(true); r = cariMember(el.value); }
+  if (r.hasil.length === 1) { el.value = ''; pilihMember(aksi, r.hasil[0].IDKontak, r.cara); } else renderCariMember(aksi);
+}
+
+function pilihMember(aksi, id, cara) {
+  if (aksi === 'tukar') showTukarHadiah(id, cara); else showKartuMember(id, cara);
+}
+
+// Halaman QR → "Buka di aplikasi" → ./#member=<kode>. Bila belum login, dilanjutkan sesudah login.
+async function bukaHashMember() {
+  const m = location.hash.match(/^#member=([a-r]{16})$/);
+  if (!m || !state.token || !state.user) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  try {
+    await muatKontakMember();
+    let r = cariMember(m[1]);
+    if (!r.hasil.length) { await muatKontakMember(true); r = cariMember(m[1]); }
+    if (r.hasil.length) showKartuMember(r.hasil[0].IDKontak, 'QR');
+    else showToast('Kartu ini tidak dikenali atau sudah diganti', 'warning');
+  } catch (e) { showToast(apiErrorMessage(e, 'Data member gagal dimuat'), 'danger'); }
+}
+window.addEventListener('hashchange', bukaHashMember);
+
+// ===== KARTU & DETAIL MEMBER =====
+async function showKartuMember(id, cara) {
+  const c = _kontak.data.find(x => x.IDKontak === id);
+  if (!c) return;
+  if (!isMember(c)) { showToast('Kartu member hanya untuk pelanggan yang aktif', 'warning'); return; }
+  const km = _km = { c: c, cara: cara || 'Manual', detail: null };
+  if (!c.KodeMember) {
+    const r = await api('buatKartuMember', id);
+    if (!r || !r.success) { showToast(r ? r.message : 'Error', 'danger'); return; }
+    c.KodeMember = r.kode;
+  }
+  openModal('Kartu Member', '<div id="mbDetail"></div>', { large: true });
+  renderKartuMember();
+  try {
+    const [d] = await Promise.all([apiSilent('getMemberDetail', id), muatPoinInfo()]);
+    if (_km !== km) return;
+    if (!d || !d.success) throw new Error(d ? d.message : '');
+    km.detail = d;
+    c.poin = d.saldo;
+  } catch (e) {
+    if (_km !== km) return;
+    km.gagal = apiErrorMessage(e, 'Saldo dan riwayat poin gagal dimuat');
+  }
+  renderKartuMember();
+}
+
+function hadiahTerdekat(saldo) {
+  const ada = _poin.hadiah.filter(h => h.status === 'Aktif' && h.stok > 0);
+  return ada.find(h => h.poin > saldo) || ada[ada.length - 1] || null;
+}
+
+function _barPoin(saldo, poin) {
+  return `<div class="mb-bar ${saldo >= poin ? 'penuh' : ''}"><i style="width:${Math.max(2, Math.min(100, saldo / poin * 100))}%"></i></div>`;
+}
+
+function _riwayatPoinHtml(r) {
+  return r.length ? '<ul class="mb-riwayat">' + r.slice(0, 50).map(x => `<li><span>${escapeHtml(x.ket)}<small>${fmMember.tgl(x.tanggal)}${x.hangus ? ' · sampai ' + fmMember.tgl(x.hangus) : ''}</small></span>
+    <b class="${x.poin < 0 ? 'min' : ''}">${x.poin > 0 ? '+' : '−'}${fmMember.angka(Math.abs(x.poin))}</b></li>`).join('') + '</ul>'
+    : '<div class="text-sm text-muted">Belum ada poin.</div>';
+}
+
+function renderKartuMember() {
+  const box = $('mbDetail');
+  if (!box || !_km) return;
+  const c = _km.c, d = _km.detail, isAdmin = state.user.role === 'Admin';
+  const saldo = d ? d.saldo : Number(c.poin || 0), h = d && hadiahTerdekat(saldo), id = jsArg(c.IDKontak);
+  const info = (l, v) => v ? `<div><dt>${l}</dt><dd>${v}</dd></div>` : '';
+  box.innerHTML = `<div class="mb-detail">
+    <div>
+      ${fmMember.kartu({ nama: c.nama, nomor: c.IDKontak, fotoUrl: c.FotoUrl, sejak: c.Sejak }, saldo, MEMBER_URL + c.KodeMember, _lkLogo(), state.settings.namaToko)}
+      <button class="btn-primary mb-utama" onclick='showTukarHadiah(${id}, "${_km.cara}")' ${d ? '' : 'disabled'}>Tukar Hadiah</button>
+      <div class="mb-aksi">
+        <button class="btn-secondary btn-sm" onclick="kirimKartuWa()">Kirim WA</button>
+        <button class="btn-secondary btn-sm" onclick="unduhKartu()">Unduh gambar</button>
+        <button class="btn-secondary btn-sm" onclick="cetakKartu()">Cetak</button>
+        ${isAdmin || !c.FotoUrl ? `<button class="btn-secondary btn-sm" onclick="$('mbFoto').click()">${c.FotoUrl ? 'Ganti foto' : 'Tambah foto'}</button>
+          <input type="file" id="mbFoto" accept="image/*" hidden onchange="gantiFotoMember(this)">` : ''}
+        ${isAdmin ? `<button class="btn-secondary btn-sm" onclick="showKoreksiPoin()">Koreksi poin</button>
+          <button class="btn-secondary btn-sm" onclick="gantiQrMember()">Ganti QR</button>` : ''}
+      </div>
+    </div>
+    <div>
+      <dl class="mb-info">${info('No. HP', c.NoHP && _waLink(c.NoHP))}${info('Alamat', escapeHtml(c.Alamat))}${info('Catatan', escapeHtml(c.Catatan))}
+        ${info('Total belanja', c.totalJual && fmtRp(c.totalJual))}${info('Piutang', c.piutang && `<span style="color:var(--danger)">${fmtRp(c.piutang)}</span>`)}</dl>
+      ${_km.gagal ? `<div class="mb-ingat">${escapeHtml(_km.gagal)} <button class="btn-sm btn-secondary" onclick='showKartuMember(${id}, "${_km.cara}")'>Coba lagi</button></div>` : ''}
+      ${d ? d.akanHangus.map(a => `<div class="mb-ingat">⏳ ${fmtPoin(a.poin)} hangus setelah ${fmMember.tgl(a.tanggal)}</div>`).join('') : ''}
+      ${h ? `<div class="mb-dekat">${gambarHadiah(h)}<div><small>${saldo >= h.poin ? 'Sudah bisa ditukar' : 'Hadiah berikutnya'}</small><b>${escapeHtml(h.nama)}</b>
+        ${_barPoin(saldo, h.poin)}<small>${saldo >= h.poin ? fmtPoin(h.poin) : 'Kurang ' + fmtPoin(h.poin - saldo) + ' lagi'}</small></div></div>` : ''}
+      <h4 class="mb-judul">Riwayat poin</h4>
+      ${d ? _riwayatPoinHtml(d.riwayat) : _km.gagal ? '' : '<div class="text-sm text-muted">Memuat…</div>'}
+    </div></div>`;
+}
+
+function gambarHadiah(h) {
+  return `<span class="mb-gbr">${icoSvg('gift')}${h.gambarUrl ? `<img src="${escapeHtml(h.gambarUrl)}" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="this.remove()">` : ''}</span>`;
+}
+
+function _waKirim(noHp, teks) {
+  let hp = String(noHp || '').replace(/\D/g, '');
+  if (hp.charAt(0) === '0') hp = '62' + hp.slice(1);
+  window.open('https://wa.me/' + (hp.length >= 8 ? hp : '') + '?text=' + encodeURIComponent(teks), '_blank', 'noopener');
+}
+
+function kirimKartuWa() {
+  const c = _km.c;
+  _waKirim(c.NoHP, 'Halo ' + c.nama + ', ini kartu member ' + (state.settings.namaToko || 'Faza Mart') + ' Anda (' + c.IDKontak + ').\n\n' +
+    'Cek poin dan hadiah yang bisa ditukar di sini:\n' + MEMBER_URL + c.KodeMember + '\n\nTunjukkan kartu ini saat belanja.');
+}
+
+// ----- Gambar kartu (unduh & cetak): 1011 × 638 px = 85,6 × 54 mm pada 300 dpi. Tanpa saldo karena berubah-ubah. -----
+async function _kartuCanvas() {
+  const c = _km.c, W = 1011, H = 638;
+  const f = c.FotoUrl ? await apiSilent('getFotoKontak', c.IDKontak).catch(() => null) : null;
+  const [logo, foto] = await Promise.all([_rkMuatGambar(_lkLogo()), _rkMuatGambar(f && f.dataUrl)]);
+  if (document.fonts && document.fonts.ready) await document.fonts.ready;
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const x = cv.getContext('2d');
+  const font = (px, tebal) => { x.font = (tebal || 800) + ' ' + px + "px 'Plus Jakarta Sans', sans-serif"; };
+  const bulat = (cx, cy, r) => { x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); };
+  const kotak = (l, t, w, h, r) => { x.beginPath(); x.moveTo(l + r, t); x.arcTo(l + w, t, l + w, t + h, r); x.arcTo(l + w, t + h, l, t + h, r); x.arcTo(l, t + h, l, t, r); x.arcTo(l, t, l + w, t, r); x.closePath(); };
+  const isi = (g, img, l, t, s) => { const k = Math.max(s / img.width, s / img.height); g.drawImage(img, l + (s - img.width * k) / 2, t + (s - img.height * k) / 2, img.width * k, img.height * k); };
+
+  const latar = x.createLinearGradient(0, 0, W, H);
+  latar.addColorStop(0, '#16264d'); latar.addColorStop(.58, '#0f1b33'); latar.addColorStop(1, '#0a1326');
+  x.fillStyle = latar; x.fillRect(0, 0, W, H);
+  const oranye = x.createLinearGradient(620, 0, W, 330);
+  oranye.addColorStop(0, '#f26522'); oranye.addColorStop(1, '#ff8a4c');
+  bulat(960, -70, 394); x.fillStyle = oranye; x.fill();
+  bulat(960, -70, 444); x.strokeStyle = 'rgba(255,255,255,.28)'; x.lineWidth = 3.5; x.stroke();
+
+  if (logo) { x.save(); kotak(55, 48, 96, 96, 24); x.clip(); x.fillStyle = '#fff'; x.fillRect(55, 48, 96, 96); isi(x, logo, 55, 48, 96); x.restore(); }
+  x.textBaseline = 'alphabetic'; x.fillStyle = '#fff'; font(41);
+  x.fillText(state.settings.namaToko || 'Faza Mart', 175, 95, 400);
+  x.fillStyle = '#ffb48c'; font(22, 700); x.fillText('KARTU MEMBER', 175, 130);
+
+  bulat(141, 319, 86); x.fillStyle = '#f26522'; x.fill();
+  x.save(); bulat(141, 319, 79); x.fillStyle = '#24365f'; x.fill(); x.clip();
+  if (foto) isi(x, foto, 62, 240, 158);
+  x.restore();
+  if (!foto) { x.fillStyle = '#fff'; font(74); x.textAlign = 'center'; x.fillText(c.nama.charAt(0).toUpperCase(), 141, 345); x.textAlign = 'left'; }
+
+  // Nama maksimal 2 baris; huruf mengecil sampai muat
+  let px = 50, baris;
+  for (; px >= 28; px -= 4) {
+    font(px);
+    baris = [''];
+    c.nama.split(' ').forEach(k => { const n = (baris[baris.length - 1] + ' ' + k).trim(); if (baris[baris.length - 1] && x.measureText(n).width > 360) baris.push(k); else baris[baris.length - 1] = n; });
+    if (baris.length <= 2 && baris.every(b => x.measureText(b).width <= 360)) break;
+  }
+  x.fillStyle = '#fff';
+  baris = baris.slice(0, 2);
+  baris.forEach((b, i) => x.fillText(b, 256, 330 + (i - (baris.length - 1) / 2) * px * 1.15, 370));
+  if (c.Sejak) { x.fillStyle = '#a9b6d3'; font(25, 600); x.fillText('Member sejak ' + fmMember.tgl(c.Sejak), 256, 330 + baris.length / 2 * px * 1.15 + 22); }
+  x.fillStyle = '#fff'; font(29, 700); x.fillText('Scan untuk lihat poin dan hadiah', 55, 562);
+  x.fillStyle = '#a9b6d3'; font(24, 600); x.fillText('Tunjukkan kartu ini saat belanja', 55, 597);
+
+  const qr = qrMatriks(MEMBER_URL + c.KodeMember), m = Math.floor(284 / (qr.length + 8)), lebar = m * (qr.length + 8);  // tepi putih 4 modul
+  const kx = W - 55 - lebar, ky = H - 48 - lebar - 40;
+  kotak(kx, ky, lebar, lebar + 40, 24); x.fillStyle = '#fff'; x.fill();
+  x.fillStyle = '#0f1b33';
+  qr.forEach((b, r) => b.forEach((on, k) => { if (on) x.fillRect(kx + (k + 4) * m, ky + (r + 4) * m, m, m); }));
+  font(29); x.textAlign = 'center'; x.fillText(c.IDKontak, kx + lebar / 2, ky + lebar + 21);
+  return cv;
+}
+
+async function unduhKartu() {
+  const nama = 'Kartu-' + _km.c.IDKontak + '-' + _km.c.nama.replace(/[^\w]+/g, '-') + '.png';
+  try {
+    const cv = await _kartuCanvas();
+    const a = document.createElement('a');
+    a.href = cv.toDataURL('image/png');
+    a.download = nama;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } catch (e) { showToast(apiErrorMessage(e, 'Gambar kartu gagal dibuat'), 'danger'); }
+}
+
+async function cetakKartu() {
+  const win = window.open('', '_blank');  // dibuka sebelum await agar tidak diblokir pop-up
+  if (!win) { showToast('Izinkan pop-up untuk mencetak', 'warning'); return; }
+  try {
+    const cv = await _kartuCanvas();
+    win.document.write(`<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Kartu ${escapeHtml(_km.c.nama)}</title>
+      <style>@page{margin:12mm}body{margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}img{width:85.6mm;height:54mm;border-radius:3mm;display:block}</style></head>
+      <body><img src="${cv.toDataURL('image/png')}" alt=""></body></html>`);
+    win.document.close();
+    setTimeout(() => { win.focus(); win.print(); }, 500);
+  } catch (e) { win.close(); showToast(apiErrorMessage(e, 'Kartu gagal dibuat'), 'danger'); }
+}
+
+// Gambar dikecilkan sampai muat batas unggah server (400.000 huruf base64)
+async function gambarUnggah(file, sisi) {
+  let url = '';
+  for (; sisi >= 300; sisi = Math.round(sisi * .75)) {
+    url = await resizeImage(file, sisi);
+    if (url.length < 390000) break;
+  }
+  return url;
+}
+
+async function gantiFotoMember(input) {
+  const f = input.files && input.files[0], km = _km;
+  if (!f) return;
+  try {
+    const url = await gambarUnggah(f, 500);
+    const res = await api('uploadFotoKontak', km.c.IDKontak, url.split(',')[1], 'image/jpeg');
+    if (!res || !res.success) { showToast(res ? res.message : 'Error', 'danger'); return; }
+    showToast(res.message, 'success');
+    km.c.FotoUrl = url;  // langsung tampil; URL Drive menyusul saat daftar kontak disegarkan
+    renderKartuMember();
+    if ($('kontakBody')) softReload(loadKontak);
+  } catch (e) { showToast(apiErrorMessage(e, 'Foto gagal diunggah'), 'danger'); }
+}
+
+async function gantiQrMember() {
+  const km = _km;
+  if (!confirm('Buat QR baru untuk ' + km.c.nama + '?\n\nKartu lama (cetak dan link WA) langsung tidak berlaku. Poin tetap ada.')) return;
+  const res = await api('resetKodeMember', km.c.IDKontak);
+  if (!res || !res.success) { showToast(res ? res.message : 'Error', 'danger'); return; }
+  showToast(res.message, 'success');
+  km.c.KodeMember = res.kode;
+  km.c.KodeLama = '';
+  renderKartuMember();
+}
+
+function showKoreksiPoin() {
+  const c = _km.c;
+  openModal('Koreksi Poin: ' + c.nama, `
+    <p class="text-sm mb-3">Saldo sekarang <b>${fmtPoin(c.poin)}</b>. Koreksi terlihat di riwayat poin member.</p>
+    <div class="form-grid">
+      <div class="field"><label>Tambah / kurangi *</label><input type="number" id="kp_jumlah" step="1" placeholder="10 atau -10"></div>
+      <div class="field"><label>Masa berlaku (hari)</label><input type="number" id="kp_masa" min="1" value="${POIN_MASA_BAWAAN}"></div>
+      <div class="field full"><label>Alasan *</label><input type="text" id="kp_catatan" placeholder="contoh: Ganti rugi salah hitung"></div>
+    </div>
+    <div class="modal-footer" style="margin:20px -24px -24px;">
+      <button class="btn-secondary" onclick='showKartuMember(${jsArg(c.IDKontak)}, "${_km.cara}")'>Batal</button>
+      <button class="btn-primary" onclick="kirimKoreksiPoin()">Simpan Koreksi</button>
+    </div>`, { small: true });
+}
+
+async function kirimKoreksiPoin() {
+  const res = await api('koreksiPoin', {
+    idKontak: _km.c.IDKontak, jumlah: Number($('kp_jumlah').value), masaHari: Number($('kp_masa').value), catatan: $('kp_catatan').value.trim()
+  });
+  showToast(res ? res.message : 'Error', res && res.success ? 'success' : 'danger');
+  if (res && res.success) {
+    showKartuMember(_km.c.IDKontak, _km.cara);
+    if ($('kontakBody')) softReload(loadKontak);
+  }
+}
+
+// ===== TUKAR HADIAH =====
+async function showTukarHadiah(id, cara) {
+  if (!id) {
+    openModal('Tukar Hadiah', '<p class="text-sm mb-3">Cari member yang menukar poin.</p>' + cariMemberHtml('tukar'), { small: true });
+    $('mbCari_tukar').focus();
+    return;
+  }
+  const c = _kontak.data.find(x => x.IDKontak === id);
+  const t = _tukar = { c: c, cara: cara || 'Manual', saldo: 0, h: null, cid: '' };
+  openModal('Tukar Hadiah', '<div id="tkBody"><div class="text-sm text-muted">Memuat saldo poin…</div></div>', { large: true });
+  try {
+    const [s] = await Promise.all([apiSilent('getSaldoPoin', c.nama, ''), muatPoinInfo()]);
+    if (_tukar !== t || !$('tkBody')) return;
+    if (!s || !s.success) throw new Error('');
+    t.saldo = Math.max(0, s.saldo - poinAntre(kunciNama(c.nama)));
+    renderPilihHadiah();
+  } catch (e) {
+    if (_tukar === t && $('tkBody')) $('tkBody').innerHTML = `<div class="empty-state">Saldo poin gagal dimuat.<br><button class="btn-secondary mt-2" onclick='showTukarHadiah(${jsArg(id)}, "${t.cara}")'>Coba lagi</button></div>`;
+  }
+}
+
+function _tkMember() {
+  const t = _tukar;
+  return `<div class="tk-member">${avatarMember(t.c, 'besar')}<span><b>${escapeHtml(t.c.nama)}</b><small>${escapeHtml(t.c.IDKontak)}${t.c.NoHP ? ' · ' + escapeHtml(t.c.NoHP) : ''}</small></span>
+    <span class="tk-saldo"><small>Saldo</small><b>${fmtPoin(t.saldo)}</b></span></div>`;
+}
+
+function renderPilihHadiah() {
+  const t = _tukar, daftar = _poin.hadiah.filter(h => h.status === 'Aktif');
+  $('tkBody').innerHTML = _tkMember() + (daftar.length ? `<div class="mb-hadiah">${daftar.map(h => {
+    const alasan = h.stok < 1 ? 'Stok habis' : h.poin > t.saldo ? 'Kurang ' + fmtPoin(h.poin - t.saldo) : '';
+    return `<button type="button" class="mb-hd" ${alasan ? 'disabled' : ''} onclick='konfirmasiTukar(${jsArg(h.id)})'>${gambarHadiah(h)}
+      <span class="isi"><b>${escapeHtml(h.nama)}</b><span class="harga">${fmtPoin(h.poin)}</span><small>${alasan || 'Stok ' + h.stok}</small></span></button>`;
+  }).join('')}</div>` : '<div class="empty-state">Belum ada hadiah aktif. Tambahkan di Member &amp; Poin → Hadiah.</div>');
+}
+
+function konfirmasiTukar(idHadiah) {
+  const t = _tukar;
+  t.h = _poin.hadiah.find(h => h.id === idHadiah);
+  t.cid = clientId('TK');
+  t.ulang = false;
+  $('tkBody').innerHTML = _tkMember() + `<div class="tk-konfirmasi">${gambarHadiah(t.h)}<div>
+      <h3>${escapeHtml(t.h.nama)}</h3>
+      ${t.h.spesifikasi ? `<p class="text-sm text-muted">${escapeHtml(t.h.spesifikasi)}</p>` : ''}
+      <div class="total-row"><span>Poin terpakai</span><span class="num">− ${fmtPoin(t.h.poin)}</span></div>
+      <div class="total-row grand"><span>Sisa poin</span><span class="num">${fmtPoin(t.saldo - t.h.poin)}</span></div></div></div>
+    ${t.cara === 'QR' ? '' : `<label class="tk-cek"><input type="checkbox" id="tk_cek" onchange="$('tk_kirim').disabled = !this.checked"> Foto, nama, atau No. HP sudah dicocokkan dengan orangnya</label>`}
+    <div class="modal-footer" style="margin:20px -24px -24px;">
+      <button class="btn-secondary" id="tk_kembali" onclick="renderPilihHadiah()">Pilih hadiah lain</button>
+      <button class="btn-primary" id="tk_kirim" onclick="kirimTukar()" ${t.cara === 'QR' ? '' : 'disabled'}>Tukar sekarang</button>
+    </div>`;
+}
+
+async function kirimTukar() {
+  const t = _tukar, btn = $('tk_kirim');
+  btn.disabled = true;
+  let res = null;
+  try {
+    res = await api('tukarHadiah', { idKontak: t.c.IDKontak, idHadiah: t.h.id, cara: t.cara, clientId: t.cid, ulang: t.ulang });
+  } catch (e) {
+    // Bisa jadi sudah tercatat di server: ulangan memakai nomor TK yang sama supaya poin tidak terpotong dua kali
+    t.ulang = true;
+    showToast('Koneksi terputus. Tekan "Coba lagi" untuk memastikan, poin tidak akan terpotong dua kali.', 'warning');
+    if ($('tk_kirim')) { btn.disabled = false; btn.textContent = 'Coba lagi'; $('tk_kembali').hidden = true; }
+    return;
+  }
+  if (!res || !res.success) {
+    showToast(res ? res.message : 'Error', 'danger');
+    showTukarHadiah(t.c.IDKontak, t.cara);
+    return;
+  }
+  t.c.poin = res.sisaPoin != null ? res.sisaPoin : t.saldo - t.h.poin;
+  showBuktiTukar({
+    id: t.cid, tanggal: res.tanggal || todayStr(), nama: t.c.nama, nomor: t.c.IDKontak, noHp: t.c.NoHP, hadiah: t.h.nama,
+    poin: t.h.poin, sisa: t.c.poin, cara: t.cara, oleh: res.oleh || state.user.username
+  });
+  if ($('kontakBody')) softReload(loadKontak);
+  if ($('mbTabBody')) muatMemberTab();
+}
+
+let _bukti = null;
+function showBuktiTukar(b) {
+  _bukti = b;
+  const s = state.settings || {}, baris = (l, v) => v ? `<div><span>${l}</span><span>${escapeHtml(v)}</span></div>` : '';
+  openModal('Bukti Tukar Hadiah', `
+    <div class="receipt" id="receiptContent">
+      <div class="receipt-header">${window.FM_LOGO_LOGIN ? `<img class="receipt-logo" src="${window.FM_LOGO_LOGIN}" alt="">` : ''}
+        <h3>${escapeHtml(s.namaToko || 'Faza Mart')}</h3><div>${escapeHtml(s.alamatToko || '')}</div><div>${escapeHtml(s.teleponToko || '')}</div></div>
+      <div class="receipt-info">${baris('No', b.id)}${baris('Tanggal', b.tanggal)}${baris('Member', b.nama)}${baris('No. member', b.nomor)}${baris('Dilayani', b.oleh)}${baris('Dicek lewat', b.cara)}</div>
+      <div class="receipt-items"><div class="receipt-item"><div class="name">TUKAR HADIAH: ${escapeHtml(b.hadiah)}</div></div></div>
+      <div class="receipt-totals"><div class="row grand"><span>POIN TERPAKAI</span><span>${fmMember.angka(b.poin)}</span></div>
+        ${b.sisa != null ? `<div class="row"><span>Sisa poin</span><span>${fmMember.angka(b.sisa)}</span></div>` : ''}</div>
+      <div class="receipt-footer">Hadiah sudah diterima. Terima kasih!</div>
+    </div>
+    <div class="receipt-actions">
+      <button class="btn-secondary" onclick="window.print()">🖨 Print</button>
+      <button class="btn-secondary" onclick="waBuktiTukar()">Kirim WA</button>
+      <button class="btn-secondary" onclick="closeModal()">Tutup</button>
+    </div>`, { small: true });
+}
+
+function waBuktiTukar() {
+  const b = _bukti;
+  _waKirim(b.noHp, 'Bukti tukar hadiah ' + (state.settings.namaToko || 'Faza Mart') + '\nNo: ' + b.id + '\nTanggal: ' + b.tanggal + '\nMember: ' + b.nama +
+    '\nHadiah: ' + b.hadiah + '\nPoin terpakai: ' + fmMember.angka(b.poin) + (b.sisa != null ? '\nSisa poin: ' + fmMember.angka(b.sisa) : '') + '\n\nTerima kasih!');
+}
+
+// ===== HALAMAN MEMBER & POIN =====
+const MB_TABS = [['promo', 'Promo Poin'], ['hadiah', 'Hadiah'], ['penukaran', 'Penukaran'], ['pengaturan', 'Pengaturan']];
+
+async function renderMemberPoin() {
+  $('pageContent').innerHTML = `
+    <div class="card mb-atas"><div><h3>Cari member</h3><p class="text-sm text-muted">Untuk melihat kartu, poin, atau menukar hadiah. Tanpa kamera pun bisa.</p></div>
+      ${cariMemberHtml('kartu')}<button class="btn-primary" onclick="showTukarHadiah()">Tukar Hadiah</button></div>
+    <div class="tab-bar" id="mbTabs" role="tablist">${MB_TABS.map(([k, l]) => `<button type="button" role="tab" class="tab" data-tab="${k}" onclick="setMemberTab('${k}')">${l}</button>`).join('')}</div>
+    <div id="mbTabBody"></div>`;
+  muatKontakMember().catch(() => {});
+  setMemberTab(_mbTab);
+}
+
+function setMemberTab(k) {
+  _mbTab = k;
+  document.querySelectorAll('#mbTabs .tab').forEach(el => { el.classList.toggle('active', el.dataset.tab === k); el.setAttribute('aria-selected', String(el.dataset.tab === k)); });
+  $('mbTabBody').innerHTML = '';
+  return muatMemberTab();
+}
+
+function muatMemberTab() {
+  const tab = _mbTab;
+  const gagal = res => { if (_mbTab === tab && $('mbTabBody')) $('mbTabBody').innerHTML = `<div class="card"><div class="empty-state">${escapeHtml((res && res.message) || 'Gagal memuat')}</div></div>`; };
+  if (tab === 'penukaran') {
+    return apiCached('getPenukaran', res => { if (_mbTab === tab && $('mbTabBody')) (res && res.success ? renderPenukaran(res.data) : gagal(res)); })
+      .catch(e => gagal({ message: apiErrorMessage(e, 'Gagal memuat') }));
+  }
+  return apiCached('getPoinInfo', async res => {
+    if (!res || !res.success) { gagal(res); return; }
+    _poin = res;
+    await ensureBarangCache();
+    if (_mbTab !== tab || !$('mbTabBody')) return;
+    if (tab === 'promo') renderPromo();
+    else if (tab === 'hadiah') renderHadiah();
+    else if (!$('mbTabBody').contains(document.activeElement)) renderPengaturanPoin();  // jangan menimpa isian yang sedang diketik
+  }).catch(e => gagal({ message: apiErrorMessage(e, 'Gagal memuat') }));
+}
+
+// Simpan / hapus dari tab: pesan, tutup jendela, muat ulang
+async function _aksiPoin(args) {
+  const res = await api.apply(null, args);
+  showToast(res ? res.message : 'Error', res && res.success ? 'success' : 'danger');
+  if (res && res.success) { closeModal(); if ($('mbTabBody')) muatMemberTab(); }
+  return res;
+}
+
+// ----- Promo -----
+function _statusPromo(p) {
+  const h = todayStr();
+  return p.status !== 'Aktif' ? ['neutral', 'Nonaktif'] : p.selesai && p.selesai < h ? ['neutral', 'Selesai'] : p.mulai > h ? ['info', 'Belum mulai'] : ['success', 'Berjalan'];
+}
+
+function renderPromo() {
+  $('mbTabBody').innerHTML = `<div class="mb-kepala"><p class="text-sm text-muted">Poin dari beberapa promo dalam satu nota dijumlahkan. Hanya nota member yang langsung lunas yang dapat poin.</p>
+    <button class="btn-primary" onclick="showPromoModal()">+ Promo Baru</button></div>` + (_poin.promo.length ? `<div class="mb-grid">${_poin.promo.map(p => {
+    const [cls, label] = _statusPromo(p);
+    return `<div class="card mb-promo"><div class="mb-baris-atas"><h3>${escapeHtml(p.nama)}</h3><span class="badge ${cls}">${label}</span></div>
+      <p class="mb-aturan">${escapeHtml(fmMember.promo(p))}</p>
+      <dl class="mb-info"><div><dt>Barang</dt><dd>${escapeHtml(uraiCakupan(p))}</dd></div>
+        <div><dt>Periode</dt><dd>${fmMember.tgl(p.mulai)} – ${p.selesai ? fmMember.tgl(p.selesai) : 'terus berjalan'}</dd></div>
+        <div><dt>Poin berlaku</dt><dd>${fmMember.angka(p.masaHari)} hari</dd></div>
+        ${p.maksNota ? `<div><dt>Batas per nota</dt><dd>${fmtPoin(p.maksNota)}</dd></div>` : ''}</dl>
+      <div class="row-actions"><button class="btn-sm btn-secondary" onclick='showPromoModal(${jsArg(p.id)})'>Edit</button>
+        <button class="btn-sm btn-danger" onclick='hapusPromo(${jsArg(p.id)}, ${jsArg(p.nama)})'>Hapus</button></div></div>`;
+  }).join('')}</div>` : '<div class="card"><div class="empty-state"><div class="icon">⭐</div>Belum ada promo. Buat promo pertama supaya member mulai mendapat poin.</div></div>');
+}
+
+function hapusPromo(id, nama) {
+  if (confirm('Hapus promo "' + nama + '"?\nPoin yang sudah didapat pelanggan tetap berlaku.')) return _aksiPoin(['deletePromo', id]);
+}
+
+// Pilihan barang: semua / kategori / barang tertentu (dipakai form promo dan pengaturan)
+let _ck = { cakupan: 'semua', daftar: [], ubah: null };
+
+function cakupanHtml(a, label, ubah) {
+  _ck = { cakupan: a.cakupan, daftar: a.daftar.slice(), ubah: ubah };
+  return `<div class="field full"><label for="ck_jenis">${label}</label><select id="ck_jenis" onchange="_ck.cakupan = this.value; _ck.daftar = []; renderCakupan()">
+      ${[['semua', 'Semua barang'], ['kategori', 'Kategori tertentu'], ['barang', 'Barang yang dipilih']].map(([v, t]) => `<option value="${v}" ${v === a.cakupan ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <div id="ck_pilih"></div></div>`;
+}
+
+function renderCakupan() {
+  const box = $('ck_pilih');
+  box.innerHTML = _ck.cakupan === 'semua' ? '' : `
+    ${_ck.cakupan === 'barang' ? '<input type="search" id="ck_cari" placeholder="Cari barang…" aria-label="Cari barang" oninput="renderDaftarCakupan()">' : ''}
+    <div class="ck-daftar" id="ck_daftar"></div><div class="text-xs text-muted" id="ck_jumlah"></div>`;
+  if (_ck.cakupan !== 'semua') renderDaftarCakupan();
+  if (_ck.ubah) _ck.ubah();
+}
+
+function renderDaftarCakupan() {
+  const q = ($('ck_cari') ? $('ck_cari').value : '').toLowerCase();
+  const pilihan = _ck.cakupan === 'kategori'
+    ? Array.from(new Set(state.barangCache.map(b => String(b.Kategori || '')).filter(Boolean).concat(_ck.daftar))).sort().map(k => [k, k])
+    : state.barangCache.filter(b => b.Status === 'Aktif' || _ck.daftar.indexOf(String(b.KodeBarang)) !== -1)
+        .filter(b => (b.NamaBarang + ' ' + b.KodeBarang).toLowerCase().includes(q)).map(b => [String(b.KodeBarang), b.NamaBarang]);
+  $('ck_daftar').innerHTML = pilihan.map(([v, t]) => `<label><input type="checkbox" value="${escapeHtml(v)}" ${_ck.daftar.indexOf(v) !== -1 ? 'checked' : ''} onchange="pilihCakupan(this)"> ${escapeHtml(t)}</label>`).join('') || '<div class="text-sm text-muted">Tidak ada yang cocok</div>';
+  $('ck_jumlah').textContent = _ck.daftar.length + ' dipilih';
+}
+
+function pilihCakupan(el) {
+  _ck.daftar = _ck.daftar.filter(v => v !== el.value).concat(el.checked ? [el.value] : []);
+  $('ck_jumlah').textContent = _ck.daftar.length + ' dipilih';
+  if (_ck.ubah) _ck.ubah();
+}
+
+function showPromoModal(id) {
+  const p = _poin.promo.find(x => x.id === id) || {
+    id: '', nama: '', mulai: todayStr(), selesai: '', cakupan: 'semua', daftar: [], dasar: 'nilai',
+    minimal: 50000, kelipatan: 20000, poin: 1, maksNota: 0, masaHari: POIN_MASA_BAWAAN, status: 'Aktif'
+  };
+  openModal(id ? 'Edit Promo' : 'Promo Baru', `
+    <div class="form-grid" oninput="pratinjauPromo()" onchange="pratinjauPromo()">
+      <div class="field full"><label for="pr_nama">Nama promo *</label><input type="text" id="pr_nama" value="${escapeHtml(p.nama)}" placeholder="contoh: Belanja Untung"></div>
+      <div class="field"><label for="pr_mulai">Mulai *</label><input type="date" id="pr_mulai" value="${p.mulai}"></div>
+      <div class="field"><label for="pr_selesai">Selesai (kosong = terus)</label><input type="date" id="pr_selesai" value="${p.selesai}"></div>
+      ${cakupanHtml(p, 'Barang yang dapat poin', () => pratinjauPromo())}
+      <div class="field"><label for="pr_dasar">Dihitung dari</label><select id="pr_dasar"><option value="nilai">Nilai belanja (Rp)</option><option value="jumlah" ${p.dasar === 'jumlah' ? 'selected' : ''}>Jumlah barang</option></select></div>
+      <div class="field"><label for="pr_minimal">Minimal per nota</label><input type="number" id="pr_minimal" min="0" value="${p.minimal}"></div>
+      <div class="field"><label for="pr_kelipatan">Setiap kelipatan *</label><input type="number" id="pr_kelipatan" min="0" value="${p.kelipatan}"></div>
+      <div class="field"><label for="pr_poin">Dapat poin *</label><input type="number" id="pr_poin" min="1" step="1" value="${p.poin}"></div>
+      <div class="field"><label for="pr_maks">Batas poin per nota (0 = tanpa)</label><input type="number" id="pr_maks" min="0" step="1" value="${p.maksNota}"></div>
+      <div class="field"><label for="pr_masa">Poin berlaku (hari) *</label><input type="number" id="pr_masa" min="1" max="3650" step="1" value="${p.masaHari}"></div>
+      <div class="field"><label for="pr_status">Status</label><select id="pr_status"><option>Aktif</option><option ${p.status === 'Nonaktif' ? 'selected' : ''}>Nonaktif</option></select></div>
+    </div>
+    <div class="mb-contoh" id="pr_contoh" aria-live="polite"></div>
+    <div class="modal-footer" style="margin:20px -24px -24px;">
+      <button class="btn-secondary" onclick="closeModal()">Batal</button>
+      <button class="btn-primary" onclick='simpanPromo(${jsArg(p.id)})'>Simpan Promo</button>
+    </div>`);
+  $('modalBody').dataset.promo = p.id;
+  renderCakupan();
+}
+
+function _isianPromo() {
+  const n = id => Number($(id).value) || 0;
+  return {
+    nama: $('pr_nama').value.trim(), mulai: $('pr_mulai').value, selesai: $('pr_selesai').value, cakupan: _ck.cakupan, daftar: _ck.daftar,
+    dasar: $('pr_dasar').value, minimal: n('pr_minimal'), kelipatan: n('pr_kelipatan'), poin: n('pr_poin'), maksNota: n('pr_maks'),
+    masaHari: n('pr_masa'), status: $('pr_status').value
+  };
+}
+
+function pratinjauPromo() {
+  if (!$('pr_contoh')) return;
+  const p = _isianPromo(), rp = p.dasar === 'nilai', nilai = _poin.pengaturan.nilai;
+  if (!(p.kelipatan > 0) || !(p.poin > 0)) { $('pr_contoh').innerHTML = 'Isi kelipatan dan poin untuk melihat contoh.'; return; }
+  const teks = n => rp ? fmtRp(n) : fmtNum(n) + ' barang';
+  const dapat = n => { const x = n + 1e-6 < p.minimal ? 0 : Math.floor(n / p.kelipatan + 1e-6) * p.poin; return p.maksNota > 0 ? Math.min(x, p.maksNota) : x; };
+  const dasar = Math.max(p.minimal, p.kelipatan);
+  const contoh = Array.from(new Set((p.minimal > 0 ? [rp ? p.minimal * .9 : p.minimal - 1] : []).concat([dasar, dasar + p.kelipatan * 2]))).filter(n => n > 0);
+  // Biaya = poin × nilai rupiahnya, dibanding belanja yang dibutuhkan
+  const biaya = !nilai ? 'Isi nilai 1 poin di tab Pengaturan untuk melihat perkiraan biaya promo ini.'
+    : rp ? 'Perkiraan biaya: setara diskon ' + (p.poin * nilai / p.kelipatan * 100).toLocaleString('id-ID', { maximumFractionDigits: 2 }) + '% bila poin dipakai belanja.'
+    : 'Perkiraan biaya: ' + fmtRp(p.poin * nilai) + ' tiap ' + fmtNum(p.kelipatan) + ' barang bila poin dipakai belanja.';
+  const idIni = $('modalBody').dataset.promo;
+  const tumpang = p.status !== 'Aktif' ? [] : _poin.promo.filter(q => q.id !== idIni && q.status === 'Aktif' && (!q.selesai || q.selesai >= p.mulai) && (!p.selesai || !q.mulai || q.mulai <= p.selesai))
+    .map(q => ({ nama: q.nama, barang: state.barangCache.filter(b => _dalamCakupan(p, b) && _dalamCakupan(q, b)).map(b => b.NamaBarang) })).filter(q => q.barang.length);
+  $('pr_contoh').innerHTML = `<b>Contoh</b><ul>${contoh.map(n => `<li>${teks(n)} → ${dapat(n) ? '<b>' + fmtPoin(dapat(n)) + '</b>' : 'belum dapat poin'}</li>`).join('')}</ul><div>${biaya}</div>` +
+    tumpang.map(q => `<div class="mb-ingat">Poin dijumlahkan dengan promo "${escapeHtml(q.nama)}" untuk ${escapeHtml(q.barang.slice(0, 3).join(', '))}${q.barang.length > 3 ? ' dan ' + (q.barang.length - 3) + ' barang lain' : ''}.</div>`).join('');
+}
+
+function simpanPromo(id) {
+  const d = _isianPromo();
+  if (!d.nama) { showToast('Nama promo wajib diisi', 'warning'); return; }
+  return _aksiPoin(['savePromo', Object.assign(d, { id: id })]);
+}
+
+// ----- Hadiah -----
+function renderHadiah() {
+  $('mbTabBody').innerHTML = `<div class="mb-kepala"><p class="text-sm text-muted">Hadiah yang aktif tampil di halaman QR member. Pembelian hadiah dicatat di Pengeluaran Lain.</p>
+    <button class="btn-primary" onclick="showHadiahModal()">+ Hadiah Baru</button></div>` + (_poin.hadiah.length ? `<div class="mb-hadiah">${_poin.hadiah.map(h => `
+    <div class="mb-hd ${h.status === 'Aktif' ? '' : 'mati'}">${gambarHadiah(h)}<span class="isi"><b>${escapeHtml(h.nama)}</b><span class="harga">${fmtPoin(h.poin)}</span>
+      <small>${h.stok > 0 ? 'Stok ' + fmtNum(h.stok) : '<span style="color:var(--danger)">Stok habis</span>'}${h.status === 'Aktif' ? '' : ' · Nonaktif'}</small>
+      <span class="row-actions"><button class="btn-sm btn-secondary" onclick='showHadiahModal(${jsArg(h.id)})'>Edit</button>
+        <button class="btn-sm btn-danger" onclick='hapusHadiah(${jsArg(h.id)}, ${jsArg(h.nama)})'>Hapus</button></span></span></div>`).join('')}</div>`
+    : '<div class="card"><div class="empty-state"><div class="icon">🎁</div>Belum ada hadiah. Tambahkan hadiah supaya member semangat mengumpulkan poin.</div></div>');
+}
+
+function hapusHadiah(id, nama) {
+  if (confirm('Hapus hadiah "' + nama + '"?\nRiwayat penukarannya tetap ada. Untuk menyembunyikan sementara, pilih Nonaktif di Edit.')) return _aksiPoin(['deleteHadiah', id]);
+}
+
+function showHadiahModal(id) {
+  const h = _poin.hadiah.find(x => x.id === id) || { id: '', nama: '', poin: '', stok: 1, spesifikasi: '', keterangan: '', gambarUrl: '', status: 'Aktif' };
+  openModal(id ? 'Edit Hadiah' : 'Hadiah Baru', `
+    <div class="form-grid">
+      <div class="field full"><label>Gambar</label><div class="foto-row"><div class="foto-preview" id="fotoPreview"></div><div class="foto-actions">
+        <input type="file" id="hd_foto" accept="image/*" hidden onchange="pilihGambar(this, 800)">
+        <button type="button" class="btn-secondary btn-sm" onclick="$('hd_foto').click()">Pilih gambar</button>
+        <button type="button" class="btn-secondary btn-sm" id="fotoRemoveBtn" onclick="removeFoto()">Hapus gambar</button></div></div></div>
+      <div class="field full"><label for="hd_nama">Nama hadiah *</label><input type="text" id="hd_nama" value="${escapeHtml(h.nama)}"></div>
+      <div class="field"><label for="hd_poin">Nilai poin *</label><input type="number" id="hd_poin" min="1" step="1" value="${h.poin}"></div>
+      <div class="field"><label for="hd_stok">Stok</label><input type="number" id="hd_stok" min="0" step="1" value="${h.stok}"></div>
+      <div class="field full"><label for="hd_spek">Spesifikasi</label><textarea id="hd_spek" rows="2" placeholder="contoh: Bahan stainless, isi 1 liter">${escapeHtml(h.spesifikasi)}</textarea></div>
+      <div class="field full"><label for="hd_ket">Keterangan</label><textarea id="hd_ket" rows="2" placeholder="contoh: Selama persediaan masih ada">${escapeHtml(h.keterangan)}</textarea></div>
+      <div class="field"><label for="hd_status">Status</label><select id="hd_status"><option>Aktif</option><option ${h.status === 'Nonaktif' ? 'selected' : ''}>Nonaktif</option></select></div>
+    </div>
+    <div class="modal-footer" style="margin:20px -24px -24px;">
+      <button class="btn-secondary" onclick="closeModal()">Batal</button>
+      <button class="btn-primary" onclick='simpanHadiah(${jsArg(h.id)})'>Simpan Hadiah</button>
+    </div>`, { small: true });
+  _foto = { existingUrl: h.gambarUrl, pending: null, remove: false };
+  refreshFotoPreview();
+}
+
+async function pilihGambar(input, sisi) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  try {
+    _foto.pending = await gambarUnggah(f, sisi);
+    _foto.remove = false;
+    refreshFotoPreview();
+  } catch (e) { showToast(e.message, 'danger'); }
+  input.value = '';
+}
+
+async function simpanHadiah(id) {
+  const foto = _foto;
+  const res = await api('saveHadiah', {
+    id: id, nama: $('hd_nama').value.trim(), poin: Number($('hd_poin').value), stok: Number($('hd_stok').value),
+    spesifikasi: $('hd_spek').value.trim(), keterangan: $('hd_ket').value.trim(), status: $('hd_status').value
+  });
+  if (!res || !res.success) { showToast(res ? res.message : 'Error', 'danger'); return; }
+  let g = null;
+  try {
+    if (foto.pending) g = await api('uploadGambarHadiah', res.id, foto.pending.split(',')[1], 'image/jpeg');
+    else if (foto.remove && foto.existingUrl) g = await api('uploadGambarHadiah', res.id, '', '');
+  } catch (e) { g = { success: false, message: apiErrorMessage(e, 'koneksi terputus') }; }
+  if (g && !g.success) showToast('Hadiah tersimpan, tapi gambar gagal: ' + g.message, 'warning');
+  else showToast(res.message, 'success');
+  closeModal();
+  if ($('mbTabBody')) muatMemberTab();
+}
+
+// ----- Penukaran & koreksi -----
+let _penukaran = [];
+function renderPenukaran(data) {
+  _penukaran = data;
+  const isAdmin = state.user.role === 'Admin';
+  $('mbTabBody').innerHTML = data.length ? `<div class="card"><div class="table-wrap"><table class="table">
+    <thead><tr><th>Tanggal</th><th>Member</th><th>Hadiah / alasan</th><th class="num">Poin</th><th>Dicek</th><th>Oleh</th><th>Status</th><th></th></tr></thead>
+    <tbody>${data.map(l => `<tr ${l.status === 'Aktif' ? '' : 'style="opacity:.55"'}><td>${escapeHtml(l.tanggal.slice(0, 16))}</td><td class="fw-600">${escapeHtml(l.nama)}</td>
+      <td>${escapeHtml(l.jenis === 'Tukar' ? l.hadiah : 'Koreksi: ' + l.catatan)}<div class="text-xs text-muted font-mono">${escapeHtml(l.id)}</div></td>
+      <td class="num fw-600">${l.poin > 0 ? '+' : '−'}${fmMember.angka(Math.abs(l.poin))}</td><td>${l.cara || '-'}</td><td>${escapeHtml(l.oleh)}</td>
+      <td><span class="badge ${l.status === 'Aktif' ? 'success' : 'neutral'}">${l.status === 'Aktif' ? 'Selesai' : 'Dibatalkan'}</span>${l.dibatalkanOleh ? `<div class="text-xs text-muted">oleh ${escapeHtml(l.dibatalkanOleh)}</div>` : ''}</td>
+      <td class="row-actions">${l.jenis === 'Tukar' && l.status === 'Aktif' ? `<button class="btn-sm btn-secondary" onclick='buktiLama(${jsArg(l.id)})'>Bukti</button>` : ''}
+        ${isAdmin && l.status === 'Aktif' ? `<button class="btn-sm btn-danger" onclick='batalkanTukar(${jsArg(l.id)})'>Batalkan</button>` : ''}</td></tr>`).join('')}</tbody></table></div></div>`
+    : '<div class="card"><div class="empty-state"><div class="icon">🎁</div>Belum ada penukaran hadiah.</div></div>';
+}
+
+function buktiLama(id) {
+  const l = _penukaran.find(x => x.id === id), c = _kontak.data.find(x => kunciNama(x.nama) === kunciNama(l.nama)) || {};
+  showBuktiTukar({ id: l.id, tanggal: l.tanggal, nama: l.nama, nomor: c.IDKontak, noHp: c.NoHP, hadiah: l.hadiah, poin: -l.poin, sisa: null, cara: l.cara, oleh: l.oleh });
+}
+
+function batalkanTukar(id) {
+  const l = _penukaran.find(x => x.id === id);
+  if (confirm(l.jenis === 'Tukar'
+    ? 'Batalkan penukaran ' + l.hadiah + ' oleh ' + l.nama + '?\n\nPoin kembali ke member dan stok hadiah bertambah 1. Pastikan hadiahnya sudah dikembalikan.'
+    : 'Batalkan koreksi ' + l.poin + ' poin untuk ' + l.nama + '?')) return _aksiPoin(['batalTukar', id]);
+}
+
+// ----- Pengaturan -----
+function renderPengaturanPoin() {
+  const p = _poin.pengaturan;
+  $('mbTabBody').innerHTML = `<div class="card mb-atur"><h3>Belanja dengan poin</h3>
+    <p class="text-sm text-muted mb-3">Selama nilai 1 poin kosong atau 0, poin hanya bisa ditukar hadiah.</p>
+    <div class="form-grid">
+      <div class="field"><label for="pp_nilai">Nilai 1 poin (Rp)</label><input type="number" id="pp_nilai" min="0" value="${p.nilai || ''}" placeholder="contoh: 100"></div>
+      <div class="field"><label for="pp_minimal">Minimal poin sekali pakai</label><input type="number" id="pp_minimal" min="0" step="1" value="${p.minimal}"></div>
+      ${cakupanHtml(p, 'Barang yang bisa dibeli dengan poin')}
+      <label class="tk-cek field full"><input type="checkbox" id="pp_dapat" ${p.dapatSaatPakai ? 'checked' : ''}> Nota yang memakai poin tetap mendapat poin baru</label>
+    </div>
+    <button class="btn-primary mt-4" onclick="simpanPengaturanPoin()">Simpan Pengaturan</button></div>`;
+  renderCakupan();
+}
+
+function simpanPengaturanPoin() {
+  return _aksiPoin(['savePengaturanPoin', {
+    nilai: Number($('pp_nilai').value) || 0, minimal: Number($('pp_minimal').value) || 0,
+    cakupan: _ck.cakupan, daftar: _ck.daftar, dapatSaatPakai: $('pp_dapat').checked
+  }]);
+}
+
+// ===== POIN DI FORM PENJUALAN =====
+// Isian "Pakai poin" tidak pernah melebihi saldo: terkunci sampai saldo terbaru datang dari server,
+// lalu dibatasi ke min(saldo − antrean, nilai barang yang boleh dibeli dengan poin). Server memeriksa ulang.
+let _pf = { k: '', nama: '', member: false, siap: false, gagal: false, saldo: 0, akan: [], pakai: 0, mau: 0, maks: 0, diskon: 0, seq: 0, tanpa: false };
+let _pfTimer = null;
+
+function poinAntre(k) {
+  return queueActive('penjualan').reduce((s, j) => s + (kunciNama(j.args[0].pelanggan) === k ? Number(j.args[0].poinDipakai || 0) : 0), 0);
+}
+
+// pakaiAwal: poin yang ingin dipakai (edit nota / buka lagi), dibatasi setelah saldo terbaca
+function poinFormCek(pakaiAwal, tanpaPoin) {
+  if (!$('pj_poinBox')) return;
+  const nama = $('pj_pelanggan').value, k = kunciNama(nama);
+  const member = !!k && _kontak.data.some(c => isMember(c) && kunciNama(c.nama) === k);
+  const awal = pakaiAwal !== undefined;
+  const boxBaru = !$('pj_poinBox').dataset.siap;
+  if (!awal && !boxBaru && k === _pf.k && member === _pf.member) return;
+  const mau = awal ? pakaiAwal : (!boxBaru && k === _pf.k ? _pf.mau : 0);
+  _pf = { k: k, nama: nama, member: member, siap: false, gagal: false, saldo: 0, akan: [], pakai: 0, mau: mau, maks: 0, diskon: 0, seq: _pf.seq + 1,
+    tanpa: awal ? !!tanpaPoin : !boxBaru && _pf.tanpa };
+  $('pj_poinBox').dataset.siap = '1';
+  renderPoinForm();
+  clearTimeout(_pfTimer);
+  if (member) _pfTimer = setTimeout(poinFormMuat, awal ? 0 : 350);
+}
+
+async function poinFormMuat() {
+  const seq = ++_pf.seq;
+  if (_pf.siap) _pf.mau = _pf.pakai;
+  _pf.siap = false; _pf.gagal = false; _pf.pakai = 0;
+  renderPoinForm();
+  let res = null;
+  try {
+    [res] = await Promise.all([apiSilent('getSaldoPoin', _pf.nama, window.penjualanEditId || ''), muatPoinInfo()]);
+  } catch (e) { /* ditangani di bawah */ }
+  if (seq !== _pf.seq || !$('pj_poinBox')) return;
+  if (!res || !res.success) _pf.gagal = true;
+  else { _pf.siap = true; _pf.saldo = res.saldo; _pf.akan = res.akanHangus || []; _pf.pakai = _pf.mau; }
+  renderPoinForm();
+}
+
+// Dipanggil setelah nota di antrean selesai / gagal: saldo di form harus ikut berubah
+function poinFormSegarkan() { if ($('pj_poinBox') && _pf.member) poinFormMuat(); }
+
+function renderPoinForm() {
+  const box = $('pj_poinBox'), p = _poin.pengaturan;
+  const kosong = _pf.siap && !_pf.saldo && !_poin.promo.some(x => x.status === 'Aktif');
+  box.hidden = !_pf.member || kosong;
+  box.innerHTML = box.hidden ? '' : `<div class="pf-atas"><span>⭐ Poin member</span><b id="pf_saldo"></b></div>
+    ${_pf.gagal ? '<div class="text-sm">Saldo gagal dimuat, poin belum bisa dipakai. <button type="button" class="btn-sm btn-secondary" onclick="poinFormMuat()">Coba lagi</button></div>' : ''}
+    ${_pf.akan.length ? `<div class="mb-ingat">⏳ ${fmtPoin(_pf.akan[0].poin)} hangus setelah ${fmMember.tgl(_pf.akan[0].tanggal)}</div>` : ''}
+    ${_pf.siap && p.nilai > 0 ? `<div class="pf-pakai"><label for="pj_poin">Pakai poin</label><input type="number" id="pj_poin" min="0" step="1" value="${_pf.pakai || ''}" placeholder="0" oninput="poinFormIsi(this)">
+      <button type="button" class="btn-sm btn-secondary" onclick="poinFormMaks()">Pakai maksimal</button><span class="text-xs text-muted" id="pf_maks"></span></div>` : ''}
+    <div class="text-sm" id="pf_dapat"></div>`;
+  calcPenjualanTotal();
+}
+
+function poinFormIsi(el) {
+  const n = Math.max(0, Math.floor(Number(el.value) || 0));
+  _pf.pakai = Math.min(n, _pf.maks);
+  if (String(el.value) !== '' && Number(el.value) !== _pf.pakai) el.value = _pf.pakai;
+  calcPenjualanTotal();
+}
+
+function poinFormMaks() {
+  _pf.pakai = _pf.maks;
+  $('pj_poin').value = _pf.maks;
+  calcPenjualanTotal();
+}
+
+// Dipanggil calcPenjualanTotal: batasi pemakaian, kembalikan potongan rupiahnya
+function poinFormPotongan(subtotal, diskon, biaya) {
+  const p = _poin.pengaturan;
+  if (!$('pj_poinBox') || !_pf.member || !_pf.siap || !(p.nilai > 0)) { _pf.diskon = 0; return 0; }
+  const saldo = Math.max(0, _pf.saldo - poinAntre(_pf.k));
+  const boleh = penjualanItems.filter(it => it.kodeBarang && _dalamCakupan(p, _barangItem(it))).reduce((s, it) => s + (Number(it.subTotal) || 0), 0);
+  const muat = Math.max(0, Math.floor(Math.min(boleh, subtotal + biaya - diskon) / p.nilai + 1e-6));
+  _pf.maks = Math.min(saldo, muat);
+  if (_pf.maks < p.minimal) _pf.maks = 0;
+  if (_pf.pakai > _pf.maks) { _pf.pakai = _pf.maks; if ($('pj_poin')) $('pj_poin').value = _pf.pakai || ''; }
+  _pf.diskon = _pf.pakai * p.nilai;
+  if ($('pj_poin')) {
+    $('pj_poin').max = _pf.maks;
+    $('pj_poin').disabled = !_pf.maks;
+    $('pf_maks').textContent = _pf.maks ? 'Maksimal ' + fmtPoin(_pf.maks) + ' (' + fmtRp(_pf.maks * p.nilai) + ')' + (p.minimal > 1 ? ', minimal ' + p.minimal : '')
+      : saldo < Math.max(1, p.minimal) ? (saldo ? 'Minimal pemakaian ' + fmtPoin(p.minimal) : 'Belum ada poin') : !boleh ? 'Tidak ada barang yang bisa dibeli dengan poin' : 'Nilai barang belum cukup';
+  }
+  return _pf.diskon;
+}
+
+// Poin yang akan didapat nota di form (0 bila hutang / memakai poin / bukan member)
+function poinFormDapat(sisa) {
+  if ($('pf_saldo')) $('pf_saldo').textContent = _pf.siap ? fmtPoin(Math.max(0, _pf.saldo - poinAntre(_pf.k))) : _pf.gagal ? '–' : 'Memuat…';
+  if (!_pf.member || _pf.tanpa || !$('pj_poinBox')) return 0;
+  const n = poinPromo(penjualanItems.filter(it => it.kodeBarang && it.qty > 0), $('pj_tanggal').value || todayStr());
+  const teks = $('pf_dapat'), pakai = _pf.pakai > 0 && !_poin.pengaturan.dapatSaatPakai;
+  if (teks) {
+    teks.innerHTML = !n ? '' : pakai ? 'Nota yang memakai poin tidak mendapat poin baru.'
+      : sisa > 0 ? `Dapat <b>${fmtPoin(n)}</b> bila dibayar lunas sekarang. Belanja hutang tidak dapat poin.` : `Nota ini mendapat <b>${fmtPoin(n)}</b>.`;
+  }
+  return pakai || sisa > 0 ? 0 : n;
+}
+</script>
