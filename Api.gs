@@ -50,6 +50,15 @@ function _apiFns() {
     uploadGambarBarang:    { fn: uploadGambarBarang, auth: 'Admin' },
     hapusGambarBarang:     { fn: hapusGambarBarang, auth: 'Admin' },
 
+    // Kontak (pelanggan & pemasok)
+    getKontak:             { fn: getKontak, auth: 'user' },
+    getRiwayatKontak:      { fn: getRiwayatKontak, auth: 'user' },
+    addKontak:             { fn: addKontak, auth: 'user' },
+    updateKontak:          { fn: updateKontak, auth: 'Admin' },
+    deleteKontak:          { fn: deleteKontak, auth: 'Admin' },
+    gabungKontak:          { fn: gabungKontak, auth: 'Admin' },
+    imporKontak:           { fn: imporKontak, auth: 'Admin' },
+
     // Pembelian
     addPembelian:          { fn: addPembelian, auth: 'user' },
     getPembelian:          { fn: getPembelian, auth: 'user' },

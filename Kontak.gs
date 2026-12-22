@@ -1,0 +1,324 @@
+/**
+ * ============================================================
+ * FAZA MART - Kontak (pelanggan & pemasok)
+ * ============================================================
+ * Transaksi tetap menyimpan NAMA (Penjualan.Pelanggan, Pembelian.Supplier,
+ * HutangPiutang.Pihak). Kontak dicocokkan dengan nama tanpa membedakan huruf
+ * besar/kecil dan spasi ganda. Ganti nama / gabung ikut mengubah nama di
+ * ketiga sheet tersebut, sehingga riwayat tetap tersambung.
+ * ============================================================
+ */
+
+const KONTAK_HEADERS = [
+  'IDKontak', 'Nama', 'Jenis', 'NoHP', 'Alamat', 'Catatan', 'Status', 'DibuatOleh', 'DibuatPada'
+];
+const KONTAK_JENIS = ['Pelanggan', 'Pemasok', 'Keduanya'];
+
+/** Sheet Kontak; dibuat otomatis bila belum ada (tidak wajib menjalankan initialSetup lagi). */
+function _sheetKontak() {
+  let sheet = getSheet(SHEETS.KONTAK);
+  if (!sheet) {
+    sheet = getSpreadsheet().insertSheet(SHEETS.KONTAK);
+    sheet.appendRow(KONTAK_HEADERS);
+    sheet.getRange(1, 1, 1, KONTAK_HEADERS.length)
+      .setFontWeight('bold').setBackground('#1f2937').setFontColor('#ffffff');
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function _rapikanNama(nama) {
+  return String(nama == null ? '' : nama).replace(/\s+/g, ' ').trim();
+}
+
+/** Kunci pencocokan nama. '' = bukan kontak (kosong, "Umum", "-"). */
+function _kunciNama(nama) {
+  const k = _rapikanNama(nama).toLowerCase();
+  return (k === 'umum' || k === '-') ? '' : k;
+}
+
+/** Paksa tersimpan sebagai teks (angka 0 di depan No. HP tidak hilang, "=..." tidak jadi rumus). */
+function _teksSel(v) {
+  const s = String(v == null ? '' : v).trim();
+  return s ? "'" + s : '';
+}
+
+function _denganLock(fn) {
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(15000);
+    return fn();
+  } catch (err) {
+    return { success: false, message: 'Error: ' + err.message };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Rekap transaksi aktif per nama: { kunci: { nama, jual, totalJual, beli, totalBeli, piutang, hutang, terakhir } } */
+function _rekapKontak() {
+  const map = {};
+  const ambil = nama => {
+    const k = _kunciNama(nama);
+    if (!k) return null;
+    return map[k] || (map[k] = {
+      nama: _rapikanNama(nama), jual: 0, totalJual: 0, beli: 0, totalBeli: 0,
+      piutang: 0, hutang: 0, terakhir: ''
+    });
+  };
+  const catatTanggal = (r, tgl) => {
+    const t = formatDate(tgl);
+    if (t > r.terakhir) r.terakhir = t;
+  };
+  getActivePenjualan().forEach(p => {
+    const r = ambil(p.Pelanggan);
+    if (!r) return;
+    r.jual++;
+    r.totalJual += Number(p.Total || 0);
+    catatTanggal(r, p.Tanggal);
+  });
+  getActivePembelian().forEach(p => {
+    const r = ambil(p.Supplier);
+    if (!r) return;
+    r.beli++;
+    r.totalBeli += Number(p.Total || 0);
+    catatTanggal(r, p.Tanggal);
+  });
+  getAllData(SHEETS.HUTANG_PIUTANG).forEach(h => {
+    if (String(h.Status) !== 'Belum Lunas') return;
+    const r = ambil(h.Pihak);
+    if (!r) return;
+    r[h.Jenis === 'Piutang' ? 'piutang' : 'hutang'] += Number(h.Sisa || 0);
+  });
+  return map;
+}
+
+function _jenisDariRekap(r) {
+  const pelanggan = r.jual > 0 || r.piutang > 0;
+  const pemasok = r.beli > 0 || r.hutang > 0;
+  return pelanggan && pemasok ? 'Keduanya' : (pemasok ? 'Pemasok' : 'Pelanggan');
+}
+
+function getKontak(token) {
+  const auth = checkAuth(token);
+  if (!auth.ok) return { success: false, message: auth.error };
+
+  return _readOnly(() => {
+    const rekap = _rekapKontak();
+    const terdaftar = {};
+    const kosong = { jual: 0, totalJual: 0, beli: 0, totalBeli: 0, piutang: 0, hutang: 0, terakhir: '' };
+    const data = getAllData(SHEETS.KONTAK).map(c => {
+      const k = _kunciNama(c.Nama);
+      terdaftar[k] = true;
+      return Object.assign({}, kosong, rekap[k], {
+        IDKontak: String(c.IDKontak), nama: String(c.Nama), Jenis: String(c.Jenis),
+        NoHP: String(c.NoHP || ''), Alamat: String(c.Alamat || ''), Catatan: String(c.Catatan || ''),
+        Status: String(c.Status || 'Aktif')
+      });
+    }).sort((a, b) => a.nama.localeCompare(b.nama));
+    // Nama di transaksi yang belum ada di daftar Kontak
+    const belumTerdaftar = Object.keys(rekap).filter(k => !terdaftar[k])
+      .map(k => Object.assign({ Jenis: _jenisDariRekap(rekap[k]) }, rekap[k]))
+      .sort((a, b) => a.nama.localeCompare(b.nama));
+    return { success: true, data: data, belumTerdaftar: belumTerdaftar };
+  });
+}
+
+function getRiwayatKontak(token, nama) {
+  const auth = checkAuth(token);
+  if (!auth.ok) return { success: false, message: auth.error };
+  const kunci = _kunciNama(nama);
+  if (!kunci) return { success: false, message: 'Nama tidak valid' };
+
+  return _readOnly(() => {
+    const data = [];
+    const tambah = (list, jenis, kolomNama, kolomId) => list.forEach(p => {
+      if (_kunciNama(p[kolomNama]) !== kunci) return;
+      data.push({
+        jenis: jenis, id: String(p[kolomId]), tanggal: formatDate(p.Tanggal),
+        total: Number(p.Total || 0), sisa: Number(p.SisaTagihan || 0)
+      });
+    });
+    tambah(getActivePenjualan(), 'Penjualan', 'Pelanggan', 'IDPenjualan');
+    tambah(getActivePembelian(), 'Pembelian', 'Supplier', 'IDPembelian');
+    data.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
+    return { success: true, data: data.slice(0, 200), jumlah: data.length };
+  });
+}
+
+/** Validasi isian kontak. Return pesan error atau ''. */
+function _validasiKontak(data, semua, idSendiri) {
+  const nama = _rapikanNama(data && data.nama);
+  if (!nama) return 'Nama wajib diisi';
+  const kunci = _kunciNama(nama);
+  if (!kunci) return 'Nama "' + nama + '" tidak bisa dipakai sebagai kontak';
+  if (KONTAK_JENIS.indexOf(data.jenis) === -1) return 'Jenis kontak tidak valid';
+  const dobel = semua.find(c => String(c.IDKontak) !== String(idSendiri) && _kunciNama(c.Nama) === kunci);
+  if (dobel) return 'Nama sudah ada di Kontak: ' + dobel.Nama + ' (' + dobel.IDKontak + ')';
+  return '';
+}
+
+/** ID berikutnya: PLG-001 (pelanggan/keduanya), PMS-001 (pemasok). terpakai = daftar ID yang ada. */
+function _idKontakBaru(jenis, terpakai) {
+  const prefix = jenis === 'Pemasok' ? 'PMS' : 'PLG';
+  const maks = terpakai.reduce((m, id) => {
+    const cocok = String(id).match(new RegExp('^' + prefix + '-(\\d+)$'));
+    return cocok ? Math.max(m, Number(cocok[1])) : m;
+  }, 0);
+  return prefix + '-' + String(maks + 1).padStart(3, '0');
+}
+
+function _barisKontak(id, data, username) {
+  return [
+    id, _teksSel(_rapikanNama(data.nama)), data.jenis, _teksSel(data.noHp), _teksSel(data.alamat),
+    _teksSel(data.catatan), 'Aktif', username, new Date()
+  ];
+}
+
+function addKontak(token, data) {
+  const auth = checkAuth(token);
+  if (!auth.ok) return { success: false, message: auth.error };
+
+  return _denganLock(() => {
+    const sheet = _sheetKontak();
+    const semua = getAllData(SHEETS.KONTAK);
+    const salah = _validasiKontak(data, semua, '');
+    if (salah) return { success: false, message: salah };
+    const id = _idKontakBaru(data.jenis, semua.map(c => c.IDKontak));
+    _appendRows(sheet, [_barisKontak(id, data, auth.user.username)]);
+    logActivity(auth.user.username, 'ADD_KONTAK', id + ' - ' + _rapikanNama(data.nama));
+    return { success: true, message: 'Kontak berhasil ditambahkan', idKontak: id };
+  });
+}
+
+/** Ganti nama di semua transaksi (termasuk yang sudah dihapus, agar restore tetap tersambung). */
+function _gantiNamaTransaksi(namaLama, namaBaru) {
+  const kunci = _kunciNama(namaLama);
+  if (!kunci) return;
+  [[SHEETS.PENJUALAN, 'Pelanggan'], [SHEETS.PEMBELIAN, 'Supplier'], [SHEETS.HUTANG_PIUTANG, 'Pihak']]
+    .forEach(pasangan => {
+      const sheet = getSheet(pasangan[0]);
+      const values = sheet.getDataRange().getValues();
+      const col = values[0].indexOf(pasangan[1]);
+      if (col === -1) return;
+      const sel = [];
+      for (let i = 1; i < values.length; i++) {
+        if (_kunciNama(values[i][col]) === kunci && String(values[i][col]) !== namaBaru) {
+          sel.push(sheet.getRange(i + 1, col + 1).getA1Notation());
+        }
+      }
+      if (sel.length) sheet.getRangeList(sel).setValue(_teksSel(namaBaru));
+    });
+}
+
+function updateKontak(token, idKontak, data) {
+  const auth = checkAuth(token, 'Admin');
+  if (!auth.ok) return { success: false, message: auth.error };
+
+  return _denganLock(() => {
+    const sheet = _sheetKontak();
+    const values = sheet.getDataRange().getValues();
+    const headers = values[0];
+    const semua = rowsToObjects(values.slice(1), headers);
+    const i = semua.findIndex(c => String(c.IDKontak) === String(idKontak));
+    if (i === -1) return { success: false, message: 'Kontak tidak ditemukan' };
+    const salah = _validasiKontak(data, semua, idKontak);
+    if (salah) return { success: false, message: salah };
+
+    const namaLama = String(semua[i].Nama);
+    const namaBaru = _rapikanNama(data.nama);
+    if (namaBaru !== namaLama) _gantiNamaTransaksi(namaLama, namaBaru);
+    const rowVals = values[i + 1].map((v, c) =>
+      ['Nama', 'NoHP', 'Alamat', 'Catatan'].indexOf(headers[c]) !== -1 ? _teksSel(v) : v);
+    _tulisKolomBaris(sheet, i + 2, headers, rowVals, {
+      Nama: _teksSel(namaBaru), Jenis: data.jenis, NoHP: _teksSel(data.noHp),
+      Alamat: _teksSel(data.alamat), Catatan: _teksSel(data.catatan),
+      Status: data.status === 'Nonaktif' ? 'Nonaktif' : 'Aktif'
+    });
+    logActivity(auth.user.username, 'UPDATE_KONTAK', idKontak + ' - ' + namaLama + ' → ' + namaBaru);
+    return { success: true, message: 'Kontak berhasil diupdate' };
+  });
+}
+
+function deleteKontak(token, idKontak) {
+  const auth = checkAuth(token, 'Admin');
+  if (!auth.ok) return { success: false, message: auth.error };
+
+  return _denganLock(() => {
+    const sheet = _sheetKontak();
+    const semua = getAllData(SHEETS.KONTAK);
+    const i = semua.findIndex(c => String(c.IDKontak) === String(idKontak));
+    if (i === -1) return { success: false, message: 'Kontak tidak ditemukan' };
+    if (_rekapKontak()[_kunciNama(semua[i].Nama)]) {
+      return { success: false, message: 'Kontak ini punya riwayat transaksi. Ubah statusnya jadi Nonaktif, atau gabungkan ke kontak lain.' };
+    }
+    sheet.deleteRow(i + 2);
+    logActivity(auth.user.username, 'DELETE_KONTAK', idKontak + ' - ' + semua[i].Nama);
+    return { success: true, message: 'Kontak berhasil dihapus' };
+  });
+}
+
+/**
+ * Gabungkan nama (terdaftar atau belum) ke kontak tujuan: transaksinya dipindah ke nama tujuan,
+ * isian kosong tujuan dilengkapi dari sumber, lalu kontak sumber dihapus.
+ */
+function gabungKontak(token, namaSumber, idTujuan) {
+  const auth = checkAuth(token, 'Admin');
+  if (!auth.ok) return { success: false, message: auth.error };
+
+  return _denganLock(() => {
+    const sheet = _sheetKontak();
+    const values = sheet.getDataRange().getValues();
+    const headers = values[0];
+    const semua = rowsToObjects(values.slice(1), headers);
+    const t = semua.findIndex(c => String(c.IDKontak) === String(idTujuan));
+    if (t === -1) return { success: false, message: 'Kontak tujuan tidak ditemukan' };
+    const kunci = _kunciNama(namaSumber);
+    if (!kunci || kunci === _kunciNama(semua[t].Nama)) {
+      return { success: false, message: 'Pilih dua nama yang berbeda' };
+    }
+    const s = semua.findIndex(c => _kunciNama(c.Nama) === kunci);
+    const rekap = _rekapKontak()[kunci];
+    if (s === -1 && !rekap) return { success: false, message: 'Nama sumber tidak ditemukan' };
+
+    const tujuan = semua[t];
+    const sumber = s === -1 ? null : semua[s];
+    const jenisSumber = sumber ? String(sumber.Jenis) : _jenisDariRekap(rekap);
+    const lengkapi = col => _teksSel(tujuan[col] || (sumber && sumber[col]) || '');
+
+    _gantiNamaTransaksi(namaSumber, String(tujuan.Nama));
+    const rowVals = values[t + 1].map((v, c) => headers[c] === 'Nama' ? _teksSel(v) : v);
+    _tulisKolomBaris(sheet, t + 2, headers, rowVals, {
+      Jenis: String(tujuan.Jenis) === jenisSumber ? jenisSumber : 'Keduanya',
+      NoHP: lengkapi('NoHP'), Alamat: lengkapi('Alamat'), Catatan: lengkapi('Catatan')
+    });
+    if (sumber) sheet.deleteRow(s + 2);
+    logActivity(auth.user.username, 'GABUNG_KONTAK', _rapikanNama(namaSumber) + ' → ' + tujuan.Nama);
+    return { success: true, message: 'Digabung ke ' + tujuan.Nama };
+  });
+}
+
+/** Daftarkan semua nama di transaksi yang belum ada di Kontak. */
+function imporKontak(token) {
+  const auth = checkAuth(token, 'Admin');
+  if (!auth.ok) return { success: false, message: auth.error };
+
+  return _denganLock(() => {
+    const sheet = _sheetKontak();
+    const semua = getAllData(SHEETS.KONTAK);
+    const terdaftar = {};
+    semua.forEach(c => { terdaftar[_kunciNama(c.Nama)] = true; });
+    const ids = semua.map(c => c.IDKontak);
+    const rekap = _rekapKontak();
+    const rows = Object.keys(rekap).filter(k => !terdaftar[k]).sort().map(k => {
+      const jenis = _jenisDariRekap(rekap[k]);
+      const id = _idKontakBaru(jenis, ids);
+      ids.push(id);
+      return _barisKontak(id, { nama: rekap[k].nama, jenis: jenis }, auth.user.username);
+    });
+    if (!rows.length) return { success: true, message: 'Tidak ada nama baru untuk diimpor' };
+    _appendRows(sheet, rows);
+    logActivity(auth.user.username, 'IMPOR_KONTAK', rows.length + ' kontak');
+    return { success: true, message: rows.length + ' kontak diimpor' };
+  });
+}

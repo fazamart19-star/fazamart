@@ -25,6 +25,7 @@ function initialSetup() {
       'KodeBarang', 'NamaBarang', 'Kategori', 'Satuan',
       'HargaJual', 'StokMinimum', 'Status', 'DibuatPada', 'Gambar'
     ],
+    Kontak: KONTAK_HEADERS,
     Pembelian: [
       'IDPembelian', 'Tanggal', 'Supplier', 'Subtotal',
       'BiayaLain', 'Total', 'TotalBayar', 'SisaTagihan',
@@ -248,7 +249,7 @@ function resetAllData() {
     'Penjualan', 'PenjualanDetail', 'InventoryLot',
     'HutangPiutang', 'Angsuran', 'Modal',
     'PemasukanLain', 'PengeluaranLain', 'AsetTetap', 'Log',
-    'CekHarian', 'CekHarianDetail'
+    'CekHarian', 'CekHarianDetail', 'Kontak'
   ];
   sheetsToReset.forEach(name => {
     const s = ss.getSheetByName(name);

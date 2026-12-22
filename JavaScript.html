@@ -373,7 +373,7 @@ function prefetchRequests(semuaMenu) {
   const reqs = [
     ['getDashboard', ['today']], ['getKondisiSaatIni', []],
     ['getPenjualan', [dari, '', false]], ['getPembelian', [dari, '', false]],
-    ['getInventory', []], ['getBarang', []],
+    ['getInventory', []], ['getBarang', []], ['getKontak', []],
     ['getHutangPiutang', ['Hutang']], ['getHutangPiutang', ['Piutang']],
     ['getModal', []], ['getAsetTetap', []], ['getPemasukanLain', []], ['getPengeluaranLain', []],
     ['getLaporanKeuangan', [awalBulan, hariIni]],
@@ -1020,6 +1020,7 @@ function showPage(page) {
     pembelian: 'Pembelian',
     inventory: 'Inventory',
     barang: 'Daftar Barang',
+    kontak: 'Kontak',
     'hutang-piutang': 'Hutang & Piutang',
     modal: 'Modal',
     'aset-tetap': 'Aset Tetap',
@@ -1038,6 +1039,7 @@ function showPage(page) {
     pembelian: 'Catat pembelian dan lot persediaan',
     inventory: 'Pantau stok dan nilai persediaan',
     barang: 'Kelola master data barang',
+    kontak: 'Pelanggan dan pemasok',
     'hutang-piutang': 'Pantau hutang, piutang, dan angsuran',
     modal: 'Riwayat setoran modal usaha',
     'aset-tetap': 'Kendaraan & peralatan yang dibeli dari modal',
@@ -1057,6 +1059,7 @@ function showPage(page) {
     pembelian: renderPembelian,
     inventory: renderInventory,
     barang: renderBarang,
+    kontak: renderKontak,
     'hutang-piutang': renderHutangPiutang,
     modal: renderModalPage,
     'aset-tetap': renderAsetTetap,
@@ -1743,6 +1746,258 @@ async function deleteBarangConfirm(kode, nama) {
   }
 }
 
+// ===== KONTAK (pelanggan & pemasok) =====
+let _kontak = { data: [], belumTerdaftar: [] };
+let _kontakJenis = 'Semua';  // 'Semua' | 'Pelanggan' | 'Pemasok'
+
+function kunciNama(n) { return String(n || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
+function _jenisCocok(jenis, filter) { return filter === 'Semua' || jenis === filter || jenis === 'Keduanya'; }
+
+async function renderKontak() {
+  $('pageContent').innerHTML = `
+    <div class="filter-bar">
+      <input type="text" id="kontakSearch" class="search-input" placeholder="Cari nama, No. HP, atau alamat..." oninput="renderKontakTable()">
+      ${['Semua', 'Pelanggan', 'Pemasok'].map(j => `<button class="filter-chip ${_kontakJenis === j ? 'active' : ''}" data-kontak-jenis="${j}" onclick="setKontakJenis('${j}')">${j}</button>`).join('')}
+      <button class="btn-primary" onclick="showKontakModal()">+ Tambah Kontak</button>
+    </div>
+    <div id="kontakBody"></div>
+  `;
+  await loadKontak();
+}
+
+async function loadKontak() {
+  return apiCached('getKontak', res => {
+    if (!res || !res.success) {
+      $('kontakBody').innerHTML = '<div class="empty-state">Gagal memuat</div>';
+      return;
+    }
+    _kontak = res;
+    renderKontakTable();
+  });
+}
+
+function setKontakJenis(j) {
+  _kontakJenis = j;
+  document.querySelectorAll('[data-kontak-jenis]').forEach(el => el.classList.toggle('active', el.dataset.kontakJenis === j));
+  renderKontakTable();
+}
+
+function _waLink(noHp) {
+  if (!noHp) return '-';
+  let d = String(noHp).replace(/\D/g, '');
+  if (d.charAt(0) === '0') d = '62' + d.slice(1);
+  if (d.length < 8) return escapeHtml(noHp);
+  return `<a href="https://wa.me/${d}" target="_blank" rel="noopener">${escapeHtml(noHp)}</a>`;
+}
+
+function renderKontakTable() {
+  if (!$('kontakBody')) return;
+  const isAdmin = state.user.role === 'Admin';
+  const q = (($('kontakSearch') || {}).value || '').toLowerCase().trim();
+  const cocok = c => _jenisCocok(c.Jenis, _kontakJenis) &&
+    (!q || [c.nama, c.NoHP, c.Alamat, c.IDKontak].join(' ').toLowerCase().includes(q));
+  const angka = v => v ? fmtRp(v) : '-';
+  const kolom = c => `
+      <td class="num">${angka(c.totalJual)}</td>
+      <td class="num">${angka(c.piutang)}</td>
+      <td class="num">${angka(c.totalBeli)}</td>
+      <td class="num">${angka(c.hutang)}</td>
+      <td>${c.terakhir || '-'}</td>`;
+  const kepala = '<th class="num">Penjualan</th><th class="num">Piutang</th><th class="num">Pembelian</th><th class="num">Hutang</th><th>Terakhir</th>';
+
+  const data = _kontak.data.filter(cocok);
+  const rows = data.map(c => `
+    <tr>
+      <td style="min-width:180px"><div class="fw-600">${escapeHtml(c.nama)}${c.Status === 'Aktif' ? '' : ' <span class="badge neutral">Nonaktif</span>'}</div>
+        <div class="text-xs text-muted">${escapeHtml(c.IDKontak)}${c.Alamat ? ' · ' + escapeHtml(c.Alamat) : ''}</div>
+        ${c.Catatan ? `<div class="text-xs text-muted">${escapeHtml(c.Catatan)}</div>` : ''}</td>
+      <td>${escapeHtml(c.Jenis)}</td>
+      <td>${_waLink(c.NoHP)}</td>${kolom(c)}
+      <td class="row-actions">
+        <button class="btn-sm btn-secondary" onclick='showRiwayatKontak(${jsArg(c.nama)})'>Riwayat</button>
+        ${isAdmin ? `<button class="btn-sm btn-secondary" onclick='showGabungModal(${jsArg(c.nama)})'>Gabung</button>
+        <button class="btn-icon edit" onclick='showKontakModal(${jsArg(c.IDKontak)})' title="Edit">✎</button>
+        <button class="btn-icon" onclick='deleteKontakConfirm(${jsArg(c.IDKontak)}, ${jsArg(c.nama)})' title="Hapus">×</button>` : ''}
+      </td>
+    </tr>`).join('');
+
+  let html = data.length
+    ? `<div class="card"><div class="table-wrap"><table class="table">
+        <thead><tr><th>Nama</th><th>Jenis</th><th>No. HP / WA</th>${kepala}<th></th></tr></thead>
+        <tbody>${rows}</tbody></table></div></div>`
+    : '<div class="card"><div class="empty-state"><div class="icon">👥</div>Belum ada kontak yang cocok</div></div>';
+
+  const belum = _kontak.belumTerdaftar.filter(cocok);
+  if (belum.length) {
+    html += `<div class="card mt-4">
+      <div class="fw-600">Nama di transaksi yang belum terdaftar (${belum.length})</div>
+      <div class="text-xs text-muted mb-2">Impor menjadikannya kontak. Nama yang sebenarnya sama orang (mis. "Bu Ani" dan "Ibu Ani") bisa digabung.</div>
+      ${isAdmin ? '<button class="btn-primary btn-sm" onclick="imporKontakSemua()">Impor semua</button>' : ''}
+      <div class="table-wrap mt-2"><table class="table">
+        <thead><tr><th>Nama</th><th>Jenis</th>${kepala}<th></th></tr></thead>
+        <tbody>${belum.map(c => `<tr>
+          <td class="fw-600">${escapeHtml(c.nama)}</td><td>${escapeHtml(c.Jenis)}</td>${kolom(c)}
+          <td class="row-actions">
+            <button class="btn-sm btn-secondary" onclick='showRiwayatKontak(${jsArg(c.nama)})'>Riwayat</button>
+            ${isAdmin ? `<button class="btn-sm btn-secondary" onclick='showGabungModal(${jsArg(c.nama)})'>Gabung</button>` : ''}
+          </td></tr>`).join('')}</tbody>
+      </table></div></div>`;
+  }
+  $('kontakBody').innerHTML = html;
+}
+
+function showKontakModal(idKontak) {
+  const c = idKontak ? _kontak.data.find(x => x.IDKontak === idKontak) : null;
+  if (idKontak && !c) return;
+  const v = k => escapeHtml(c ? c[k] : '');
+  const jenis = c ? c.Jenis : (_kontakJenis === 'Pemasok' ? 'Pemasok' : 'Pelanggan');
+  openModal(c ? 'Edit Kontak' : 'Tambah Kontak', `
+    <div class="form-grid">
+      <div class="field"><label>Nama *</label><input type="text" id="kt_nama" value="${v('nama')}"></div>
+      <div class="field"><label>Jenis *</label><select id="kt_jenis">
+        ${['Pelanggan', 'Pemasok', 'Keduanya'].map(j => `<option ${j === jenis ? 'selected' : ''}>${j}</option>`).join('')}
+      </select></div>
+      <div class="field"><label>No. HP / WhatsApp</label><input type="tel" id="kt_hp" value="${v('NoHP')}" placeholder="08..."></div>
+      ${c ? `<div class="field"><label>Status</label><select id="kt_status">
+        ${['Aktif', 'Nonaktif'].map(s => `<option ${s === c.Status ? 'selected' : ''}>${s}</option>`).join('')}
+      </select></div>` : ''}
+      <div class="field full"><label>Alamat</label><input type="text" id="kt_alamat" value="${v('Alamat')}"></div>
+      <div class="field full"><label>Catatan</label><textarea id="kt_catatan" rows="2">${v('Catatan')}</textarea></div>
+    </div>
+    <div class="modal-footer" style="margin:20px -24px -24px;">
+      <button class="btn-secondary" onclick="closeModal()">Batal</button>
+      <button class="btn-primary" onclick='saveKontak(${jsArg(c ? c.IDKontak : '')})'>${c ? 'Simpan Perubahan' : 'Tambah Kontak'}</button>
+    </div>
+  `, { small: true });
+}
+
+// Jalankan aksi kontak (tambah/ubah/hapus/gabung/impor), tampilkan pesan, muat ulang daftar
+async function _aksiKontak(args) {
+  const res = await api.apply(null, args);
+  if (res && res.success) {
+    showToast(res.message, 'success');
+    closeModal();
+    softReload(loadKontak);
+  } else {
+    showToast(res ? res.message : 'Error', 'danger');
+  }
+}
+
+function saveKontak(idKontak) {
+  const data = {
+    nama: $('kt_nama').value.trim(),
+    jenis: $('kt_jenis').value,
+    noHp: $('kt_hp').value.trim(),
+    alamat: $('kt_alamat').value.trim(),
+    catatan: $('kt_catatan').value.trim(),
+    status: $('kt_status') ? $('kt_status').value : 'Aktif'
+  };
+  if (!data.nama) { showToast('Nama wajib diisi', 'warning'); return; }
+  return _aksiKontak(idKontak ? ['updateKontak', idKontak, data] : ['addKontak', data]);
+}
+
+function deleteKontakConfirm(id, nama) {
+  if (!confirm('Hapus kontak "' + nama + '"?\nKontak yang punya riwayat transaksi tidak bisa dihapus.')) return;
+  return _aksiKontak(['deleteKontak', id]);
+}
+
+function imporKontakSemua() {
+  if (!confirm('Jadikan ' + _kontak.belumTerdaftar.length + ' nama dari transaksi sebagai kontak?')) return;
+  return _aksiKontak(['imporKontak']);
+}
+
+function showGabungModal(nama) {
+  const tujuan = _kontak.data.filter(c => kunciNama(c.nama) !== kunciNama(nama));
+  if (!tujuan.length) { showToast('Belum ada kontak lain sebagai tujuan. Tambahkan atau impor dulu.', 'warning'); return; }
+  openModal('Gabung Kontak', `
+    <p class="text-sm mb-3">Semua transaksi, hutang, dan piutang atas nama <b>${escapeHtml(nama)}</b> akan dipindah ke kontak yang dipilih, lalu <b>${escapeHtml(nama)}</b> dihapus dari daftar. Tidak bisa dibatalkan.</p>
+    <div class="field"><label>Gabungkan ke</label><select id="gb_tujuan">
+      ${tujuan.map(c => `<option value="${escapeHtml(c.IDKontak)}">${escapeHtml(c.nama)} (${escapeHtml(c.Jenis)})</option>`).join('')}
+    </select></div>
+    <div class="modal-footer" style="margin:20px -24px -24px;">
+      <button class="btn-secondary" onclick="closeModal()">Batal</button>
+      <button class="btn-primary" onclick='_aksiKontak(["gabungKontak", ${jsArg(nama)}, $("gb_tujuan").value])'>Gabungkan</button>
+    </div>
+  `, { small: true });
+}
+
+async function showRiwayatKontak(nama) {
+  const res = await api('getRiwayatKontak', nama);
+  if (!res || !res.success) { showToast(res ? res.message : 'Error', 'danger'); return; }
+  const rows = res.data.map(t => `<tr>
+    <td>${escapeHtml(t.tanggal)}</td><td>${t.jenis}</td><td class="font-mono text-xs">${escapeHtml(t.id)}</td>
+    <td class="num">${fmtRp(t.total)}</td><td class="num">${t.sisa > 0 ? fmtRp(t.sisa) : '-'}</td></tr>`).join('');
+  openModal('Riwayat: ' + nama, res.data.length
+    ? `<div class="text-xs text-muted mb-2">${res.jumlah} transaksi${res.jumlah > res.data.length ? ', ditampilkan ' + res.data.length + ' terbaru' : ''}</div>
+       <div class="table-wrap"><table class="table">
+       <thead><tr><th>Tanggal</th><th>Jenis</th><th>ID</th><th class="num">Total</th><th class="num">Sisa</th></tr></thead>
+       <tbody>${rows}</tbody></table></div>`
+    : '<div class="empty-state">Belum ada transaksi</div>', { large: true });
+}
+
+// ----- Pilih kontak di form transaksi (j = 'pj' | 'pb') -----
+const KONTAK_FORM = {
+  pj: { input: 'pj_pelanggan', jenis: 'Pelanggan' },
+  pb: { input: 'pb_supplier', jenis: 'Pemasok' }
+};
+
+function kontakExtraHtml(j) {
+  return `<datalist id="${j}_kontakList"></datalist>
+    <button type="button" class="btn-sm btn-secondary" id="${j}_kontakBaru" onclick="simpanKontakBaru('${j}')" hidden>+ Simpan sebagai kontak</button>`;
+}
+
+// Isi saran nama dari cache; ambil dari server di belakang layar bila belum ada / basi.
+// Sengaja tidak memakai apiCached: itu akan membatalkan pemuatan halaman yang sedang berjalan.
+async function isiKontakForm(j) {
+  const key = cacheKey('getKontak', []);
+  const hit = cacheGet(key);
+  if (hit) _pasangKontak(j, hit.v);
+  if (hit && Date.now() - hit.t < CACHE_FRESH_MS) return;
+  try {
+    const res = await apiSilent('getKontak');
+    if (res && res.success) { cacheSet(key, res); _pasangKontak(j, res); }
+  } catch (e) { /* tanpa saran nama, isian bebas tetap bisa dipakai */ }
+}
+
+function _pasangKontak(j, res) {
+  if (!res || !res.success) return;
+  _kontak = res;
+  const list = $(j + '_kontakList');
+  if (!list) return;
+  list.innerHTML = res.data
+    .filter(c => c.Status === 'Aktif' && _jenisCocok(c.Jenis, KONTAK_FORM[j].jenis))
+    .map(c => `<option value="${escapeHtml(c.nama)}">${escapeHtml(c.NoHP || c.IDKontak)}</option>`).join('');
+  cekKontakBaru(j);
+}
+
+// Ejaan mengikuti kontak yang sudah ada ("bu ani" → "Bu Ani")
+function namaKanonik(nama) {
+  const k = kunciNama(nama);
+  const c = _kontak.data.find(x => kunciNama(x.nama) === k);
+  return c ? c.nama : String(nama || '').replace(/\s+/g, ' ').trim();
+}
+
+function cekKontakBaru(j) {
+  const btn = $(j + '_kontakBaru');
+  const inp = $(KONTAK_FORM[j].input);
+  if (!btn || !inp) return;
+  const k = kunciNama(inp.value);
+  btn.hidden = !k || k === 'umum' || k === '-' || _kontak.data.some(x => kunciNama(x.nama) === k);
+}
+
+async function simpanKontakBaru(j) {
+  const nama = $(KONTAK_FORM[j].input).value.trim();
+  const res = await api('addKontak', { nama: nama, jenis: KONTAK_FORM[j].jenis });
+  if (res && res.success) {
+    showToast(res.message, 'success');
+    _kontak.data.push({ IDKontak: res.idKontak, nama: nama, Jenis: KONTAK_FORM[j].jenis, Status: 'Aktif', NoHP: '' });
+    cekKontakBaru(j);
+    isiKontakForm(j);
+  } else {
+    showToast(res ? res.message : 'Error', 'danger');
+  }
+}
+
 // ===== INVENTORY =====
 let invCache = [];
 let invFilterAlert = false;
@@ -1999,6 +2254,7 @@ async function showAddPembelianModal(opts) {
   }
   const html = buildPembelianFormHtml({ title: 'Simpan Pembelian' });
   openModal('Pembelian Baru', html, { large: true });
+  isiKontakForm('pb');
   addPembelianItem();
   if (!(opts && opts.noFocus)) focusItemPicker('pb', 0, true);
 }
@@ -2017,6 +2273,7 @@ async function showEditPembelianModal(id) {
   }));
   const html = buildPembelianFormHtml({ title: 'Update Pembelian', header: res.header });
   openModal('Edit Pembelian: ' + id, html, { large: true });
+  isiKontakForm('pb');
   // After modal opens, fill values
   setTimeout(() => {
     if ($('pb_tanggal')) $('pb_tanggal').value = res.header.Tanggal || todayStr();
@@ -2033,7 +2290,7 @@ function buildPembelianFormHtml(opts) {
   return `
     <div class="form-grid">
       <div class="field"><label>Tanggal *</label><input type="date" id="pb_tanggal" value="${todayStr()}"></div>
-      <div class="field"><label>Supplier</label><input type="text" id="pb_supplier" placeholder="Nama supplier"></div>
+      <div class="field"><label>Supplier</label><input type="text" id="pb_supplier" placeholder="Ketik nama pemasok" list="pb_kontakList" autocomplete="off" oninput="cekKontakBaru('pb')">${kontakExtraHtml('pb')}</div>
     </div>
     <div class="mt-4">
       <label class="fw-600">Item Pembelian</label>
@@ -2349,7 +2606,7 @@ async function savePembelian() {
   if (items.length === 0) { showToast('Minimal 1 item valid', 'warning'); return; }
   const data = {
     tanggal: $('pb_tanggal').value,
-    supplier: $('pb_supplier').value.trim(),
+    supplier: namaKanonik($('pb_supplier').value),
     items: items,
     biayaLain: Number($('pb_biaya').value) || 0,
     totalBayar: Number($('pb_bayar').value) || 0,
@@ -2613,6 +2870,7 @@ async function showAddPenjualanModal(opts) {
   }
   const html = buildPenjualanFormHtml({ title: 'Simpan Penjualan' });
   openModal('Penjualan Baru', html, { large: true });
+  isiKontakForm('pj');
   addPenjualanItem();
   if (!(opts && opts.noFocus)) focusItemPicker('pj', 0, true);
 }
@@ -2644,6 +2902,7 @@ async function showEditPenjualanModal(id) {
   });
   const html = buildPenjualanFormHtml({ title: 'Update Penjualan' });
   openModal('Edit Penjualan: ' + id, html, { large: true });
+  isiKontakForm('pj');
   setTimeout(() => {
     if ($('pj_tanggal')) $('pj_tanggal').value = res.header.Tanggal || todayStr();
     if ($('pj_pelanggan')) $('pj_pelanggan').value = res.header.Pelanggan || '';
@@ -2660,7 +2919,7 @@ function buildPenjualanFormHtml(opts) {
   return `
     <div class="form-grid">
       <div class="field"><label>Tanggal *</label><input type="date" id="pj_tanggal" value="${todayStr()}"></div>
-      <div class="field"><label>Pelanggan</label><input type="text" id="pj_pelanggan" placeholder="Nama (kosong = Umum)"></div>
+      <div class="field"><label>Pelanggan</label><input type="text" id="pj_pelanggan" placeholder="Ketik nama (kosong = Umum)" list="pj_kontakList" autocomplete="off" oninput="cekKontakBaru('pj')">${kontakExtraHtml('pj')}</div>
     </div>
     <div class="mt-4">
       <label class="fw-600">Item Penjualan</label>
@@ -2828,7 +3087,7 @@ async function savePenjualan() {
   if (diskonInput > subtotalInput + biayaInput) { showToast('Diskon melebihi total penjualan', 'warning'); return; }
   const data = {
     tanggal: $('pj_tanggal').value,
-    pelanggan: $('pj_pelanggan').value.trim(),
+    pelanggan: namaKanonik($('pj_pelanggan').value),
     items: items,
     diskon: Number($('pj_diskon').value) || 0,
     biayaLain: Number($('pj_biaya').value) || 0,

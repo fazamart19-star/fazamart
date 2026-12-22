@@ -21,6 +21,7 @@
 const SHEETS = {
   USERS: 'Users',
   BARANG: 'Barang',
+  KONTAK: 'Kontak',          // Pelanggan & pemasok (Kontak.gs)
   PEMBELIAN: 'Pembelian',
   PEMBELIAN_DETAIL: 'PembelianDetail',
   PENJUALAN: 'Penjualan',
@@ -2442,7 +2443,7 @@ const BATCH_FNS = {
   getModal: getModal, getPemasukanLain: getPemasukanLain, getPengeluaranLain: getPengeluaranLain,
   getAsetTetap: getAsetTetap, getLaporanKeuangan: getLaporanKeuangan,
   getKondisiSaatIni: getKondisiSaatIni, getCekHarianHistory: getCekHarianHistory,
-  getUsers: getUsers, getSettingsForUser: getSettingsForUser
+  getUsers: getUsers, getSettingsForUser: getSettingsForUser, getKontak: getKontak
 };
 function getBatch(token, requests) {
   const auth = checkAuth(token);

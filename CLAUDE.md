@@ -11,6 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | File | Role |
 |---|---|
 | [Code.gs](Code.gs) | Backend: all server-side logic — auth, CRUD for every entity, FIFO inventory, dashboard aggregation |
+| [Kontak.gs](Kontak.gs) | Pelanggan & pemasok: sheet `Kontak`, rekap per nama, ganti nama / gabung / impor |
 | [Api.gs](Api.gs) | Web App entry points: `doPost` (JSON API for GitHub Pages, whitelist `_apiFns()`) and `doGet` (`?health=1` JSON, otherwise the HtmlService app) |
 | [ApiClient.html](ApiClient.html) | Client bridge `serverApi.call(fn, ...args)`: `fetch` to `/exec` when `window.FM_CONFIG.apiUrl` is set (Pages), else `google.script.run` (old link) |
 | [Setup.gs](Setup.gs) | One-time setup: creates sheet tabs, headers, default admin, and default settings; also handles schema migrations |
@@ -85,6 +86,8 @@ All functions exposed to the frontend are plain GAS global functions, called wit
 - Transaction forms pick items with `barangPicker` (`bpInputHtml`/`bpOpen`/`bpRender`: type to search, ↑/↓/Enter, stock 0 is disabled in Penjualan), not `<select>`. Choosing an item updates only that row. Enter moves Qty → Harga → Subtotal → next or new row (`itemKey`). `ensureBarangCache()` fills the item list from the prefetch cache, so forms open without a blocking `getBarang`.
 - Cek Harian keeps a draft of fields the user typed (`data-draft` attributes → localStorage `fm_cekdraft_<user>`, same `tanggalCek` only). The draft is restored by `applyCekDraft` and cleared on submit or manual logout. Enter moves to the next input (`cekEnterNav`).
 - `getBatch(token, [{fn, args}])` runs many whitelisted read functions (`BATCH_FNS`) in one execution inside `_readOnly`; used by the frontend prefetch. Add new page read functions to `BATCH_FNS` only if they never write.
+
+**Kontak**: transactions keep the *name* (`Penjualan.Pelanggan`, `Pembelian.Supplier`, `HutangPiutang.Pihak`); no contact ID is stored on them. A `Kontak` row is matched by `_kunciNama` (case/space-insensitive; `Umum`/`-` are never contacts), so names must stay unique, and rename/merge must rewrite all three columns (`_gantiNamaTransaksi`). The sheet is created on first write (`_sheetKontak`). Forms use a native `<datalist>` plus `namaKanonik`.
 
 **Roles**: `'Admin'` and `'User'`. Admin-only operations (add/edit/delete barang, user management, settings) call `checkAuth(token, 'Admin')`.
 
