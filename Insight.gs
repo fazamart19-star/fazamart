@@ -91,7 +91,8 @@ function _insight(period, dariStr, sampaiStr, lk, posisi, lots) {
 
   // ---- Penjualan per barang ----
   const jual30 = {}, jualTerakhir = {}, pelanggan = {};
-  getAllData(SHEETS.PENJUALAN_DETAIL).forEach(d => {
+  const detail = getAllData(SHEETS.PENJUALAN_DETAIL);
+  detail.forEach(d => {
     const p = jualById[String(d.IDPenjualan)];
     if (!p) return;
     const kode = d.KodeBarang;
@@ -202,7 +203,38 @@ function _insight(period, dariStr, sampaiStr, lk, posisi, lots) {
     perkiraan: Math.round(posisi.kas + 14 * harianKas - totalHutang)
   };
 
+  // ---- Deret 14 hari (grafik mini & tren) ----
+  const beli = getActivePembelian().map(p => ({ tgl: formatDate(p.Tanggal), total: Number(p.Total || 0) }));
+  const harian = [];
+  for (let i = 13; i >= 0; i--) {
+    const t = _inGeser(hariIni, -i);
+    harian.push({
+      tgl: t,
+      penjualan: perHari[t] || 0,
+      laba: jual.reduce((s, p) => s + (p.tgl === t ? p.laba : 0), 0),
+      bersih: _lkLabaRugi(lk, t, t).labaBersih,
+      pembelian: beli.reduce((s, p) => s + (p.tgl === t ? p.total : 0), 0)
+    });
+  }
+
+  // ---- Omzet periode terpilih per kategori: 4 terbesar + Lainnya ----
+  const perKategori = {};
+  detail.forEach(d => {
+    const p = jualById[String(d.IDPenjualan)];
+    if (!p || p.tgl < dariStr || p.tgl > sampaiStr) return;
+    const b = barangMap[d.KodeBarang];
+    const nama = String((b && b.Kategori) || '').trim() || 'Tanpa kategori';
+    perKategori[nama] = (perKategori[nama] || 0) + Number(d.SubTotal || 0);
+  });
+  const urut = Object.keys(perKategori).map(nama => ({ nama: nama, omzet: perKategori[nama] }))
+    .filter(k => k.omzet > 0).sort((a, b) => b.omzet - a.omzet);
+  const kategori = urut.slice(0, 4);
+  const sisaKategori = urut.slice(4).reduce((s, k) => s + k.omzet, 0);
+  if (sisaKategori > 0) kategori.push({ nama: 'Lainnya', omzet: sisaKategori, lain: true });
+
   return {
+    harian: harian,
+    kategori: kategori,
     sebelumnya: sebelumnya,
     lama: { piutang: lama('Piutang'), hutang: lama('Hutang') },
     margin: margin.slice(0, 15), jumlahMargin: margin.length,

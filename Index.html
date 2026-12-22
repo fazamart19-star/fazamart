@@ -150,29 +150,39 @@
       <button class="sidebar-close" onclick="toggleSidebar()">×</button>
     </div>
     <nav class="sidebar-nav">
+      <div class="nav-group">Utama</div>
       <a class="nav-link active" data-page="dashboard" onclick="showPage('dashboard')">
         <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg></span> Dashboard
       </a>
       <a class="nav-link" data-page="cek-harian" onclick="showPage('cek-harian')">
         <span class="nav-icon"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 12l3 3 5-6"/></svg></span> Cek Harian
       </a>
+      <div class="nav-group">Transaksi</div>
       <a class="nav-link" data-page="penjualan" onclick="showPage('penjualan')">
         <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7"/></svg></span> Penjualan
       </a>
       <a class="nav-link" data-page="pembelian" onclick="showPage('pembelian')">
         <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></svg></span> Pembelian
       </a>
-      <a class="nav-link" data-page="inventory" onclick="showPage('inventory')">
-        <span class="nav-icon"><svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M9 11h6M9 15h6"/></svg></span> Inventory
+      <a class="nav-link" data-page="kas-lain" onclick="showPage('kas-lain')">
+        <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M4 8h14l-3-3M20 16H6l3 3"/></svg></span> Pemasukan/Pengeluaran
       </a>
-      <a class="nav-link" data-page="barang" onclick="showPage('barang')">
-        <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8L3 12z"/><circle cx="7.5" cy="8.5" r="1.2"/></svg></span> Daftar Barang
+      <a class="nav-link" data-page="hutang-piutang" onclick="showPage('hutang-piutang')">
+        <span class="nav-icon"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20M6 15h4"/></svg></span> Hutang & Piutang
       </a>
       <a class="nav-link" data-page="kontak" onclick="showPage('kontak')">
         <span class="nav-icon"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><circle cx="12" cy="10" r="3"/><path d="M7.5 17c.8-2 2.5-3 4.5-3s3.7 1 4.5 3"/></svg></span> Kontak
       </a>
-      <a class="nav-link" data-page="hutang-piutang" onclick="showPage('hutang-piutang')">
-        <span class="nav-icon"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20M6 15h4"/></svg></span> Hutang & Piutang
+      <div class="nav-group">Persediaan</div>
+      <a class="nav-link" data-page="barang" onclick="showPage('barang')">
+        <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8L3 12z"/><circle cx="7.5" cy="8.5" r="1.2"/></svg></span> Daftar Barang
+      </a>
+      <a class="nav-link" data-page="inventory" onclick="showPage('inventory')">
+        <span class="nav-icon"><svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M9 11h6M9 15h6"/></svg></span> Inventory
+      </a>
+      <div class="nav-group">Keuangan</div>
+      <a class="nav-link" data-page="laporan-keuangan" onclick="showPage('laporan-keuangan')">
+        <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 6-7"/></svg></span> Laporan Keuangan
       </a>
       <a class="nav-link" data-page="modal" onclick="showPage('modal')">
         <span class="nav-icon"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg></span> Modal
@@ -180,16 +190,10 @@
       <a class="nav-link" data-page="aset-tetap" onclick="showPage('aset-tetap')">
         <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M5 16l1.5-5h11L19 16"/><rect x="3" y="16" width="18" height="4" rx="1.5"/><circle cx="7.5" cy="20" r="1.5"/><circle cx="16.5" cy="20" r="1.5"/></svg></span> Aset Tetap
       </a>
-      <a class="nav-link" data-page="kas-lain" onclick="showPage('kas-lain')">
-        <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M4 8h14l-3-3M20 16H6l3 3"/></svg></span> Pemasukan/Pengeluaran
-      </a>
-      <a class="nav-link" data-page="laporan-keuangan" onclick="showPage('laporan-keuangan')">
-        <span class="nav-icon"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 6-7"/></svg></span> Laporan Keuangan
-      </a>
       <a class="nav-link admin-only" data-page="analisa" onclick="showPage('analisa')">
         <span class="nav-icon"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path d="M7.5 12l2-2.5 2 1.5 2-3"/></svg></span> Analisa
       </a>
-      <div class="nav-divider"></div>
+      <div class="nav-group">Akun</div>
       <a class="nav-link admin-only" data-page="users" onclick="showPage('users')">
         <span class="nav-icon"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14.3c2 .8 3.5 2.7 3.5 5.7"/></svg></span> Manajemen User
       </a>
@@ -208,7 +212,7 @@
           <div class="user-role" id="userRole">Role</div>
         </div>
       </div>
-      <button class="btn-logout" onclick="doLogout()">Keluar</button>
+      <button class="btn-logout" onclick="doLogout()" title="Keluar" aria-label="Keluar"><svg viewBox="0 0 24 24"><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M16 8l4 4-4 4M20 12H9"/></svg></button>
     </div>
   </aside>
 
@@ -226,6 +230,10 @@
           <svg class="eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 5.1A9.9 9.9 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4.1M6.5 6.6A17 17 0 0 0 2 12s3.6 7 10 7c1.7 0 3.2-.4 4.5-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
         </button>
         <span class="date-chip"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span class="current-date" id="currentDate"></span></span>
+        <button type="button" class="head-user" onclick="showPage('profile')" title="Profil Saya">
+          <span class="user-avatar sm" id="headAvatar">U</span>
+          <span class="head-user-text"><b id="headName">User</b><small id="headRole"></small></span>
+        </button>
       </div>
     </header>
 
