@@ -261,8 +261,9 @@ function deleteKontak(token, idKontak) {
 /**
  * Gabungkan nama (terdaftar atau belum) ke kontak tujuan: transaksinya dipindah ke nama tujuan,
  * isian kosong tujuan dilengkapi dari sumber, lalu kontak sumber dihapus.
+ * pilih = { noHp, alamat } berisi 'sumber' bila isian sumber yang dipakai; catatan keduanya disambung.
  */
-function gabungKontak(token, namaSumber, idTujuan) {
+function gabungKontak(token, namaSumber, idTujuan, pilih) {
   const auth = checkAuth(token, 'Admin');
   if (!auth.ok) return { success: false, message: auth.error };
 
@@ -284,13 +285,18 @@ function gabungKontak(token, namaSumber, idTujuan) {
     const tujuan = semua[t];
     const sumber = s === -1 ? null : semua[s];
     const jenisSumber = sumber ? String(sumber.Jenis) : _jenisDariRekap(rekap);
-    const lengkapi = col => _teksSel(tujuan[col] || (sumber && sumber[col]) || '');
+    const isi = (c, col) => String((c && c[col]) || '').trim();
+    const ambil = (col, dari) => _teksSel(dari === 'sumber'
+      ? isi(sumber, col) || isi(tujuan, col) : isi(tujuan, col) || isi(sumber, col));
+    const catatan = [isi(tujuan, 'Catatan'), isi(sumber, 'Catatan')]
+      .filter((v, i, a) => v && a.indexOf(v) === i).join('; ');
 
     _gantiNamaTransaksi(namaSumber, String(tujuan.Nama));
     const rowVals = values[t + 1].map((v, c) => headers[c] === 'Nama' ? _teksSel(v) : v);
     _tulisKolomBaris(sheet, t + 2, headers, rowVals, {
       Jenis: String(tujuan.Jenis) === jenisSumber ? jenisSumber : 'Keduanya',
-      NoHP: lengkapi('NoHP'), Alamat: lengkapi('Alamat'), Catatan: lengkapi('Catatan')
+      NoHP: ambil('NoHP', pilih && pilih.noHp), Alamat: ambil('Alamat', pilih && pilih.alamat),
+      Catatan: _teksSel(catatan)
     });
     if (sumber) sheet.deleteRow(s + 2);
     logActivity(auth.user.username, 'GABUNG_KONTAK', _rapikanNama(namaSumber) + ' → ' + tujuan.Nama);

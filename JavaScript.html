@@ -2165,15 +2165,47 @@ function showGabungModal(nama) {
   const tujuan = _kontak.data.filter(c => kunciNama(c.nama) !== kunciNama(nama));
   if (!tujuan.length) { showToast('Belum ada kontak lain sebagai tujuan. Tambahkan atau impor dulu.', 'warning'); return; }
   openModal('Gabung Kontak', `
-    <p class="text-sm mb-3">Semua transaksi, hutang, dan piutang atas nama <b>${escapeHtml(nama)}</b> akan dipindah ke kontak yang dipilih, lalu <b>${escapeHtml(nama)}</b> dihapus dari daftar. Tidak bisa dibatalkan.</p>
-    <div class="field"><label>Gabungkan ke</label><select id="gb_tujuan">
+    <p class="text-sm mb-3">Semua transaksi, hutang, dan piutang atas nama <b>${escapeHtml(nama)}</b> akan dipindah ke kontak yang dipilih, lalu <b>${escapeHtml(nama)}</b> dihapus dari daftar. Gabungkan hanya bila keduanya orang yang sama. Tidak bisa dibatalkan.</p>
+    <div class="field"><label>Gabungkan ke</label><select id="gb_tujuan" onchange='renderGabungBanding(${jsArg(nama)})'>
+      <option value="">— Pilih kontak —</option>
       ${tujuan.map(c => `<option value="${escapeHtml(c.IDKontak)}">${escapeHtml(c.nama)} (${escapeHtml(c.Jenis)})</option>`).join('')}
     </select></div>
+    <div id="gb_banding"></div>
     <div class="modal-footer" style="margin:20px -24px -24px;">
       <button class="btn-secondary" onclick="closeModal()">Batal</button>
-      <button class="btn-primary" onclick='_aksiKontak(["gabungKontak", ${jsArg(nama)}, $("gb_tujuan").value])'>Gabungkan</button>
+      <button class="btn-primary" id="gb_tombol" disabled onclick='gabungKontakKirim(${jsArg(nama)})'>Gabungkan</button>
     </div>
   `, { small: true });
+}
+
+// Bandingkan data sumber dan tujuan; pilihan hanya muncul bila keduanya terisi dan berbeda
+function renderGabungBanding(nama) {
+  const t = _kontak.data.find(c => c.IDKontak === $('gb_tujuan').value);
+  $('gb_tombol').disabled = !t;
+  if (!t) { $('gb_banding').innerHTML = ''; return; }
+  const s = _kontak.data.concat(_kontak.belumTerdaftar).find(c => kunciNama(c.nama) === kunciNama(nama)) || {};
+  const isi = (c, k) => String(c[k] || '').trim();
+  const baris = (label, k, id) => {
+    const a = isi(t, k), b = isi(s, k);
+    if (!a && !b) return '';
+    const hasil = a && b && a !== b
+      ? [['tujuan', a, t.nama], ['sumber', b, nama]].map(([v, teks, dari]) =>
+          `<label class="gb-pilih"><input type="radio" name="${id}" value="${v}" ${v === 'tujuan' ? 'checked' : ''}>
+            <span>${escapeHtml(teks)} <small class="text-muted">dari ${escapeHtml(dari)}</small></span></label>`).join('')
+      : escapeHtml(a || b);
+    return `<tr><th>${label}</th><td>${hasil}</td></tr>`;
+  };
+  const catatan = [isi(t, 'Catatan'), isi(s, 'Catatan')].filter((v, i, a) => v && a.indexOf(v) === i).join('; ');
+  $('gb_banding').innerHTML = `
+    <div class="text-sm mt-3">Dipindah dari <b>${escapeHtml(nama)}</b>: ${fmtNum(s.jual || 0)} penjualan, ${fmtNum(s.beli || 0)} pembelian${
+      s.piutang ? ', piutang ' + fmtRp(s.piutang) : ''}${s.hutang ? ', hutang ' + fmtRp(s.hutang) : ''}.</div>
+    <table class="gb-tabel">${baris('No. HP', 'NoHP', 'gb_hp')}${baris('Alamat', 'Alamat', 'gb_alamat')}${
+      catatan ? `<tr><th>Catatan</th><td>${escapeHtml(catatan)}</td></tr>` : ''}</table>`;
+}
+
+function gabungKontakKirim(nama) {
+  const pilih = id => (document.querySelector(`input[name="${id}"]:checked`) || {}).value || 'tujuan';
+  return _aksiKontak(['gabungKontak', nama, $('gb_tujuan').value, { noHp: pilih('gb_hp'), alamat: pilih('gb_alamat') }]);
 }
 
 async function showRiwayatKontak(nama) {
