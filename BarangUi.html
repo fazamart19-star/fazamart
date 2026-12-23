@@ -81,13 +81,15 @@ const _opsiKategori = () => '<datalist id="dlKategori">' + Object.values(_daftar
 async function renderBarang() {
   const isAdmin = state.user.role === 'Admin';
   $('pageContent').innerHTML = `
+    <div class="brg-hal">
     <div class="filter-bar">
-      <input type="text" id="barangSearch" class="search-input" placeholder="Cari nama, kode, atau kategori..." oninput="filterBarang()">
+      <input type="text" id="barangSearch" class="search-input" placeholder="Cari nama, kode, atau kategori..." oninput="filterBarang(true)">
       ${isAdmin ? `<button class="btn-secondary" id="flBtn" onclick="bukaLengkapiFoto()" hidden></button>
       <button class="btn-secondary" onclick="showProdukModal()">Kelompokkan varian</button>
       <button class="btn-primary" onclick="showAddBarangModal()">+ Tambah Barang</button>` : ''}
     </div>
     <div id="barangBody"></div>
+    </div>
   `;
   await loadBarang();
 }
@@ -104,10 +106,57 @@ async function loadBarang() {
   });
 }
 
-function filterBarang() {
-  const q = kunciNama($('barangSearch').value);
+/** keAtas: cari atau ganti urutan → mulai dari atas; selain itu posisi gulir dipertahankan. */
+function filterBarang(keAtas) {
+  const q = kunciNama($('barangSearch').value), lama = document.querySelector('#barangBody .table-wrap');
+  const atas = lama && !keAtas ? lama.scrollTop : 0, kiri = lama ? lama.scrollLeft : 0;
   renderBarangTable(state.barangCache.filter(b => (b.NamaBarang + ' ' + b.KodeBarang + ' ' + b.Kategori).toLowerCase().includes(q)), !!q);
+  const baru = document.querySelector('#barangBody .table-wrap');
+  if (!baru) return;
+  _brgTinggi();
+  baru.scrollTop = atas;
+  baru.scrollLeft = kiri;
 }
+
+/** Kotak tabel setinggi sisa layar, supaya yang bergulir hanya isinya (toolbar & judul kolom diam). */
+function _brgTinggi() {
+  const el = document.querySelector('#barangBody .table-wrap');
+  if (!el) return;
+  const bawah = parseFloat(getComputedStyle($('pageContent')).paddingBottom) || 0;
+  const bingkai = el.closest('.card').getBoundingClientRect().bottom - el.getBoundingClientRect().bottom;
+  el.style.maxHeight = Math.max(320, window.innerHeight - el.getBoundingClientRect().top - window.scrollY - bingkai - bawah) + 'px';
+}
+window.addEventListener('resize', _brgTinggi);
+
+// ----- Urutan kolom -----
+const BRG_KOLOM = [['kode', 'Kode'], ['nama', 'Nama'], ['kategori', 'Kategori'], ['satuan', 'Satuan'], ['harga', 'Harga Jual', 'num'], ['stok', 'Stok', 'num'], ['min', 'Min', 'num'], ['status', 'Status']];
+const BRG_ANGKA = { harga: 'HargaJual', stok: 'StokSekarang', min: 'StokMinimum' };
+const BRG_TEKS = { kode: 'KodeBarang', nama: 'NamaBarang', kategori: 'Kategori', satuan: 'Satuan', status: 'Status' };
+let _brgUrut = (() => {
+  try { const u = JSON.parse(localStorage.getItem('fm_urut_barang')); if (u && (BRG_ANGKA[u.kolom] || BRG_TEKS[u.kolom])) return u; } catch (e) {}
+  return { kolom: 'nama', naik: true };
+})();
+
+function urutkanBarang(kolom) {
+  _brgUrut = { kolom: kolom, naik: _brgUrut.kolom === kolom ? !_brgUrut.naik : true };
+  try { localStorage.setItem('fm_urut_barang', JSON.stringify(_brgUrut)); } catch (e) {}
+  filterBarang(true);
+  const th = $('brg_th_' + kolom);
+  if (th) th.focus({ preventScroll: true });
+}
+
+const _brgNilai = (b, k) => BRG_ANGKA[k] ? Number(b[BRG_ANGKA[k]]) || 0 : String(b[BRG_TEKS[k]] || '');
+/** Satu produk bervarian diurutkan sebagai satu baris, dengan nilai yang tampil di barisnya. */
+function _brgNilaiGrup(kunci, k) {
+  const semua = state.barangCache.filter(b => b.Produk && b.Varian && kunciNama(b.Produk) === kunci);
+  if (k === 'nama') return semua[0].Produk;
+  if (k === 'stok') return semua.reduce((s, b) => s + _brgNilai(b, k), 0);
+  if (BRG_ANGKA[k]) return Math.min(...semua.map(b => _brgNilai(b, k)));
+  if (k === 'kode') return semua.map(b => _brgNilai(b, k)).sort()[0];
+  if (k === 'status') return semua.some(b => b.Status === 'Aktif') ? 'Aktif' : 'Nonaktif';
+  return new Set(semua.map(b => _rapi(b[BRG_TEKS[k]]))).size > 1 ? 'Beragam' : _brgNilai(semua[0], k);
+}
+const _brgBanding = (x, y) => (typeof x === 'number' ? x - y : String(x).localeCompare(String(y), 'id', { numeric: true, sensitivity: 'base' })) * (_brgUrut.naik ? 1 : -1);
 
 function _badgeStok(stok, min) {
   return `<span class="badge ${stok <= 0 ? 'danger' : stok <= min ? 'warning' : 'success'}">${fmtNum(stok)}</span>`;
@@ -170,19 +219,24 @@ function renderBarangTable(data, cari) {
   // Produk tampil di posisi varian pertamanya; produk dengan satu varian = baris biasa
   const jumlah = {}, grup = {}, urut = [];
   state.barangCache.forEach(b => { if (b.Produk && b.Varian) { const k = kunciNama(b.Produk); jumlah[k] = (jumlah[k] || 0) + 1; } });
-  data.slice().sort((a, b) => String(a.NamaBarang).localeCompare(String(b.NamaBarang), 'id', { numeric: true })).forEach(b => {
+  const kol = _brgUrut.kolom, namaUrut = (a, b) => String(a).localeCompare(String(b), 'id', { numeric: true });
+  data.slice().sort((a, b) => namaUrut(a.NamaBarang, b.NamaBarang)).forEach(b => {
     const k = b.Produk && b.Varian ? kunciNama(b.Produk) : '';
     if (!k || jumlah[k] < 2) urut.push(b);
     else if (grup[k]) grup[k].push(b);
     else { grup[k] = [b]; urut.push(k); }
   });
-  Object.keys(grup).forEach(k => grup[k].sort(urutVarian));
+  // Varian ikut kolom angka/kode; kolom lain tetap ukuran kecil dulu
+  Object.keys(grup).forEach(k => grup[k].sort((a, b) => (BRG_ANGKA[kol] || kol === 'kode' ? _brgBanding(_brgNilai(a, kol), _brgNilai(b, kol)) : 0) || urutVarian(a, b)));
+  const nilai = x => typeof x === 'string' ? _brgNilaiGrup(x, kol) : _brgNilai(x, kol);
+  const nama = x => typeof x === 'string' ? grup[x][0].Produk : x.NamaBarang;
+  urut.sort((a, b) => _brgBanding(nilai(a), nilai(b)) || namaUrut(nama(a), nama(b)));
   _brgGrup = [];
   $('barangBody').innerHTML = `<div class="card"><div class="table-wrap"><table class="table">
-    <thead><tr>
-      <th>Kode</th><th>Nama</th><th>Kategori</th><th>Satuan</th>
-      <th class="num">Harga Jual</th><th class="num">Stok</th><th class="num">Min</th><th>Status</th><th></th>
-    </tr></thead>
+    <thead><tr>${BRG_KOLOM.map(([k, judul, kelas]) => {
+      const aktif = kol === k;
+      return `<th${kelas ? ' class="' + kelas + '"' : ''} aria-sort="${aktif ? (_brgUrut.naik ? 'ascending' : 'descending') : 'none'}"><button type="button" class="th-urut" id="brg_th_${k}" onclick="urutkanBarang('${k}')">${judul}<span aria-hidden="true">${aktif ? (_brgUrut.naik ? '▲' : '▼') : ''}</span></button></th>`;
+    }).join('')}<th></th></tr></thead>
     <tbody>${urut.map(x => typeof x === 'string' ? _barisProduk(x, grup[x], cari) : _barisBarang(x)).join('')}</tbody>
   </table></div></div>`;
 }

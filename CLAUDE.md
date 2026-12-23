@@ -110,6 +110,8 @@ All functions exposed to the frontend are plain GAS global functions, called wit
 - In the per-variant purchase form the price is copied only between variants of the same size (`_grupHarga`).
 - Pack contents and pack prices must never be sent to the public shop.
 
+**Daftar Barang** (`BarangUi.html`): the table scrolls inside its own box (`.brg-hal`, height set by `_brgTinggi`) so the toolbar and column titles stay put; columns sort via `urutkanBarang` (choice in localStorage `fm_urut_barang`), and a variant product sorts as one row (`_brgNilaiGrup`).
+
 **Foto barang**: `Barang.Gambar` is a Drive file ID. "Lengkapi foto" in Daftar Barang (Admin) searches Open Food Facts from the browser (`cariFotoBarang`), and nothing is saved until the admin picks a photo. `Barang.GambarSumber` holds the product page URL (column created on first upload); it is validated server-side, cleared by a manual upload or delete, and `pages/toko.html` must show its credit (CC BY-SA 3.0).
 
 **Kontak**: transactions keep the *name* (`Penjualan.Pelanggan`, `Pembelian.Supplier`, `HutangPiutang.Pihak`); no contact ID is stored on them. A `Kontak` row is matched by `_kunciNama` (case/space-insensitive; `Umum`/`-` are never contacts), so names must stay unique, and rename/merge must rewrite all three columns (`_gantiNamaTransaksi`). The sheet is created on first write (`_sheetKontak`). Forms use a native `<datalist>` plus `namaKanonik`. **Rekap pengingat** (`getRekapKontak` → `showRekap`): sent to the customer, so never include HPP/laba; the image is drawn on a canvas (`_rkLukis`) and the print/PDF document is `rekapPrintDoc` — change both together.
