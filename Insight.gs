@@ -130,16 +130,18 @@ function _insight(period, dariStr, sampaiStr, lk, posisi, lots) {
 
   // ---- Daftar belanja: kecepatan jual 30 hari, tanpa faktor musim ----
   const belanja = [];
+  const dipesan = _dipesan(_semuaOrder());  // kekurangan pre order harus dibeli walau belum ada riwayat jual
   aktif.forEach(b => {
     const kode = b.KodeBarang;
     const harian = jual30[kode] ? jual30[kode].qty / hari30 : 0;
     const ada = stok[kode] || 0, min = Number(b.StokMinimum || 0);
-    if (!(harian > 0) || !(ada <= harian * 14 || ada <= min)) return;
-    const saran = Math.ceil(Math.max(harian * 37 - ada, min - ada));
+    const po = Math.max(0, (dipesan[String(kode).trim()] || 0) - ada);
+    if (!po && (!(harian > 0) || !(ada <= harian * 14 || ada <= min))) return;
+    const saran = Math.ceil(Math.max(harian * 37 - ada, min - ada, 0) + po);
     if (saran <= 0) return;
     belanja.push({
       nama: String(b.NamaBarang), sat: String(b.Satuan || ''), stok: ada, saran: saran,
-      sisaHari: ada / harian, biaya: saran * (hargaBeli[kode] || 0)
+      po: po, sisaHari: po ? 0 : ada / harian, biaya: saran * (hargaBeli[kode] || 0)
     });
   });
   belanja.sort((a, b) => a.sisaHari - b.sisaHari || b.biaya - a.biaya);

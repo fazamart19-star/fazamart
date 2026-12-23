@@ -124,8 +124,14 @@
     if (data.pesanan && data.pesanan.length) {
       html += '<section class="kotak"><h2>Pesanan Anda</h2>' + data.pesanan.map(function (p) {
         var s = labelPesanan(p), n = p.items.length;
+        var jalan = p.status !== 'Selesai' && p.status !== 'Dibatalkan';
+        var rincian = jalan ? p.items.filter(function (i) { return i.siap < i.qty; }).map(function (i) {
+          var po = Math.round((i.qty - i.siap) * 100) / 100;
+          return '<div class="muted" style="margin-top:4px">' + esc(i.nama) + ': ' + (i.siap > 0 ? angka(i.siap) + ' ' + esc(i.satuan) + ' ready · ' : '') + '<span class="setuju">' + angka(po) + ' ' + esc(i.satuan) + ' pre order</span></div>';
+        }).join('') : '';
+        if (rincian && !p.items.some(function (i) { return i.siap > 0; })) s = ['Pre order · menunggu stok', 'jalan'];
         return '<a class="psn" href="toko.html#p=' + esc(p.kode) + '"><span><b>' + esc(p.items[0] ? p.items[0].nama : 'Pesanan') + (n > 1 ? ' dan ' + (n - 1) + ' barang lain' : '') + '</b><b>Rp ' + angka(p.total) + '</b></span>' +
-          '<span class="muted" style="margin-top:4px"><span>' + esc(p.nomor) + ' · ' + F.tgl(p.tanggal) + (p.poin ? ' · +' + angka(p.poin) + ' poin' : '') + '</span><span class="lb ' + s[1] + '">' + s[0] + '</span></span>' +
+          '<span class="muted" style="margin-top:4px"><span>' + esc(p.nomor) + ' · ' + F.tgl(p.tanggal) + (p.poin ? ' · +' + angka(p.poin) + ' poin' : '') + '</span><span class="lb ' + s[1] + '">' + s[0] + '</span></span>' + rincian +
           (p.status === 'Diterima' && !p.disetujui ? '<div class="setuju">Total sudah dicek toko. Buka untuk menyetujui.</div>' : '') + '</a>';
       }).join('') + '</section>';
     }

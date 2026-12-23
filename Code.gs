@@ -621,7 +621,8 @@ function getBarang(token) {
     PromoMulai: b.PromoMulai ? formatDate(b.PromoMulai) : '',
     PromoSelesai: b.PromoSelesai ? formatDate(b.PromoSelesai) : '',
     Deskripsi: String(b.Deskripsi || ''),
-    TampilWeb: String(b.TampilWeb || '') !== 'Tidak'
+    TampilWeb: String(b.TampilWeb || '') !== 'Tidak',
+    PreOrder: String(b.PreOrder || '') !== 'Tidak'
   }));
   const kodeCount = {};
   result.forEach(b => { kodeCount[b.KodeBarang] = (kodeCount[b.KodeBarang] || 0) + 1; });
@@ -663,6 +664,7 @@ function addBarang(token, data) {
   while (baris.length < h.length) baris.push('');
   baris[h.indexOf('Deskripsi')] = _teksSel(data.deskripsi);
   baris[h.indexOf('TampilWeb')] = data.tampilWeb === false ? 'Tidak' : '';
+  baris[h.indexOf('PreOrder')] = data.preOrder === false ? 'Tidak' : '';
   sheet.appendRow(baris);
   _buangKonfigPoin();  // kategori barang dipakai aturan promo; toko online ikut disegarkan
   logActivity(auth.user.username, 'ADD_BARANG', kodeBarang + ' - ' + namaBarang);
@@ -688,7 +690,8 @@ function updateBarang(token, kodeBarang, data) {
         StokMinimum: Number(data.stokMinimum) || 0,
         Status: data.status || 'Aktif',
         Deskripsi: data.deskripsi === undefined ? undefined : _teksSel(data.deskripsi),
-        TampilWeb: data.tampilWeb === undefined ? undefined : (data.tampilWeb ? '' : 'Tidak')
+        TampilWeb: data.tampilWeb === undefined ? undefined : (data.tampilWeb ? '' : 'Tidak'),
+        PreOrder: data.preOrder === undefined ? undefined : (data.preOrder ? '' : 'Tidak')
       };
       Object.keys(updates).forEach(key => {
         const idx = headers.indexOf(key);
@@ -1150,7 +1153,7 @@ function addPenjualan(token, data) {
     const lama = _hasilSebelumnya(auth.user.username, cid, data, headerSheet, 'idPenjualan');
     if (lama) return lama;
     // Menyelesaikan pesanan toko online: satu pesanan hanya boleh menjadi satu transaksi
-    const order = data.idOrder ? _orderUntukJual(data.idOrder) : null;
+    const order = data.idOrder ? _orderUntukJual(data.idOrder, data.sisaPre) : null;
     if (order && order.error) return { success: false, message: order.error };
 
     // Baris tujuan dihitung SEBELUM ada tulisan: getLastRow setelah appendRow akan memaksa

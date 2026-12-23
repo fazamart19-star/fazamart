@@ -88,6 +88,8 @@
     .harga { font-weight: 800; font-size: 16px; letter-spacing: -.01em; margin-top: 6px; } .harga small { font-size: 12px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
     .harga.promo { color: var(--brand-dark); } s { color: var(--muted); font-size: 13px; }
     .bawah { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: auto; padding-top: 8px; min-height: 50px; }
+    .tanda { display: inline-block; font-size: 11.5px; font-weight: 800; border-radius: 20px; padding: 1px 9px; background: #e6f7ec; color: #15803d; white-space: nowrap; } .tanda.po { background: #fff1e8; color: #a23b06; }
+    .porsi { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; margin-top: 6px; }
     .stok { font-size: 12.5px; color: var(--muted); } .stok.tipis { color: #a23b06; font-weight: 700; }
     .brg.habis .gbr img, .brg.habis .gbr svg { opacity: .4; } .brg.habis .harga { color: var(--muted); }
     .tambah { position: relative; z-index: 1; width: 42px; height: 42px; border-radius: 14px; background: var(--brand); color: #fff; display: grid; place-items: center; flex: none; }
@@ -240,15 +242,19 @@
   function kontrolJumlah(b, qty) {
     return '<div class="jml" data-kode="' + esc(b.kode) + '"><button type="button" data-ubah="-1" aria-label="Kurangi ' + esc(b.nama) + '">' + IKON.minus + '</button><input inputmode="' + (pecahan(b) ? 'decimal' : 'numeric') + '" value="' + String(qty).replace('.', ',') + '" aria-label="Jumlah ' + esc(b.nama) + '"><button type="button" data-ubah="1" aria-label="Tambah ' + esc(b.nama) + '">' + IKON.plus + '</button></div>';
   }
+  // Barang yang boleh pre order tetap bisa dipesan walau melebihi stok
+  const bisaPesan = b => b.stok > 0 || !!b.preOrder;
+  const porsi = (b, q) => ({ siap: Math.max(0, Math.min(q, b.stok)), po: bulat2(Math.max(0, q - b.stok)) });
+  const TANDA = { siap: '<span class="tanda">Ready</span>', po: '<span class="tanda po">Pre order</span>' };
   function tombolBarang(b) {
-    if (!buka() || b.stok <= 0) return '';
+    if (!buka() || !bisaPesan(b)) return '';
     const q = keranjang[b.kode];
-    return q ? kontrolJumlah(b, q) : '<button type="button" class="tambah" data-tambah="' + esc(b.kode) + '" aria-label="Tambah ' + esc(b.nama) + ' ke keranjang">' + IKON.plus + '</button>';
+    return q ? kontrolJumlah(b, q) : '<button type="button" class="tambah" data-tambah="' + esc(b.kode) + '" aria-label="' + (b.stok > 0 ? 'Tambah ' : 'Pre order ') + esc(b.nama) + '">' + IKON.plus + '</button>';
   }
-  const teksStok = b => b.stok <= 0 ? '<span class="stok">Habis</span>' : '<span class="stok' + (b.stok <= 5 ? ' tipis' : '') + '">' + (b.stok <= 5 ? 'Sisa ' : 'Stok ') + angka(b.stok) + '</span>';
+  const teksStok = b => b.stok <= 0 ? (b.preOrder ? '<span class="stok tipis">Pre order</span>' : '<span class="stok">Habis</span>') : '<span class="stok' + (b.stok <= 5 ? ' tipis' : '') + '">' + (b.stok <= 5 ? 'Sisa ' : 'Stok ') + angka(b.stok) + '</span>';
   const teksHarga = b => '<div class="harga' + (b.coret ? ' promo' : '') + '">' + rp(b.harga) + (b.satuan ? ' <small>/' + esc(b.satuan) + '</small>' : '') + '</div>' + (b.coret ? '<s>' + rp(b.coret) + '</s>' : '');
   const labelDiskon = b => b.coret ? '<span class="label">−' + Math.max(1, Math.round((1 - b.harga / b.coret) * 100)) + '%</span>' : '';
-  const kartuBarang = b => '<article class="brg' + (b.stok > 0 ? '' : ' habis') + '">' + gambar(b) + labelDiskon(b) + '<div class="isi"><div class="nm"><button type="button" class="nama" data-detail="' + esc(b.kode) + '">' + esc(b.nama) + '</button></div>' + teksHarga(b) + '<div class="bawah" data-bawah="' + esc(b.kode) + '">' + teksStok(b) + tombolBarang(b) + '</div></div></article>';
+  const kartuBarang = b => '<article class="brg' + (bisaPesan(b) ? '' : ' habis') + '">' + gambar(b) + labelDiskon(b) + '<div class="isi"><div class="nm"><button type="button" class="nama" data-detail="' + esc(b.kode) + '">' + esc(b.nama) + '</button></div>' + teksHarga(b) + '<div class="bawah" data-bawah="' + esc(b.kode) + '">' + teksStok(b) + tombolBarang(b) + '</div></div></article>';
 
   function tampilMuka() {
     $('merek').innerHTML = '<img src="' + F.logoIkon + '" alt=""><img src="' + F.logoTulisan + '" alt="Faza Mart">';
@@ -293,12 +299,12 @@
     const b = peta[kode], d = $('detail');
     if (!b) return;
     d.innerHTML = '<button class="x" data-tutup aria-label="Tutup">' + IKON.x + '</button><div class="gulir">' + gambar(Object.assign({}, b, { gambarUrl: b.gambarUrl.replace(/sz=w\d+$/, 'sz=w800') })) + labelDiskon(b) + '<div class="isi"><div class="muted">' + esc(b.kategori) + '</div><h2 id="detailJudul">' + esc(b.nama) + '</h2>' + teksHarga(b) +
-      '<div class="muted" style="margin-top:4px">' + (b.stok > 0 ? 'Stok ' + angka(b.stok) + ' ' + esc(b.satuan) : 'Stok sedang habis') + (b.promoSampai ? ' · harga promo sampai ' + F.tgl(b.promoSampai) : '') + '</div>' + (b.deskripsi ? '<p>' + esc(b.deskripsi) + '</p>' : '') +
+      '<div class="muted" style="margin-top:4px">' + (b.stok > 0 ? 'Stok ' + angka(b.stok) + ' ' + esc(b.satuan) + (b.preOrder ? ' · lebih dari itu jadi pre order' : '') : b.preOrder ? 'Stok sedang habis · bisa pre order' : 'Stok sedang habis') + (b.promoSampai ? ' · harga promo sampai ' + F.tgl(b.promoSampai) : '') + '</div>' + (b.deskripsi ? '<p>' + esc(b.deskripsi) + '</p>' : '') +
       promoPoin(b).map(p => '<div class="poin" style="margin:14px 0 0">' + IKON.bintang + '<div><b>' + esc(p.nama) + '</b>' + esc(F.promo(p)) + '.</div></div>').join('') + '</div></div>' +
-      (buka() && b.stok > 0 ? '<div class="kaki" data-kaki="' + esc(b.kode) + '">' + kakiDetail(b) + '</div>' : '');
+      (buka() && bisaPesan(b) ? '<div class="kaki" data-kaki="' + esc(b.kode) + '">' + kakiDetail(b) + '</div>' : '');
     if (!d.open) d.showModal();
   }
-  const kakiDetail = b => keranjang[b.kode] ? '<div style="display:flex;gap:10px">' + kontrolJumlah(b, keranjang[b.kode]) + '<button type="button" class="tombol" data-keranjang>Lihat keranjang</button></div>' : '<button type="button" class="tombol" data-tambah="' + esc(b.kode) + '">' + IKON.plus + 'Tambah ke keranjang</button>';
+  const kakiDetail = b => keranjang[b.kode] ? '<div style="display:flex;gap:10px">' + kontrolJumlah(b, keranjang[b.kode]) + '<button type="button" class="tombol" data-keranjang>Lihat keranjang</button></div>' : '<button type="button" class="tombol" data-tambah="' + esc(b.kode) + '">' + IKON.plus + (b.stok > 0 ? 'Tambah ke keranjang' : 'Pre order') + '</button>';
 
   // ===== Keranjang =====
   const isiKeranjang = () => Object.keys(keranjang).filter(k => peta[k]).map(k => ({ b: peta[k], qty: keranjang[k] }));
@@ -309,8 +315,8 @@
     if (!data) return;
     Object.keys(keranjang).forEach(k => {
       const b = peta[k];
-      if (!b || b.stok <= 0) { catatanUbah['-' + k] = (b ? b.nama : 'Satu barang') + ' sudah habis dan dikeluarkan dari keranjang.'; delete keranjang[k]; }
-      else if (keranjang[k] > b.stok) { keranjang[k] = pecahan(b) ? b.stok : Math.floor(b.stok); catatanUbah[k] = 'Jumlah disesuaikan, stok tinggal ' + angka(b.stok) + '.'; if (!keranjang[k]) delete keranjang[k]; }
+      if (!b || !bisaPesan(b)) { catatanUbah['-' + k] = (b ? b.nama : 'Satu barang') + ' sudah habis dan dikeluarkan dari keranjang.'; delete keranjang[k]; }
+      else if (!b.preOrder && keranjang[k] > b.stok) { keranjang[k] = pecahan(b) ? b.stok : Math.floor(b.stok); catatanUbah[k] = 'Jumlah disesuaikan, stok tinggal ' + angka(b.stok) + '.'; if (!keranjang[k]) delete keranjang[k]; }
     });
     simpan.tulis('keranjang', keranjang);
   }
@@ -320,7 +326,8 @@
     let q = Number(nilai);
     if (!(q > 0)) q = 0;
     q = pecahan(b) ? bulat2(q) : Math.floor(q);
-    if (q > b.stok) { q = pecahan(b) ? b.stok : Math.floor(b.stok); toast('Stok ' + b.nama + ' tinggal ' + angka(b.stok)); }
+    if (q > b.stok && !b.preOrder) { q = pecahan(b) ? b.stok : Math.floor(b.stok); toast('Stok ' + b.nama + ' tinggal ' + angka(b.stok)); }
+    else if (q > b.stok && !((keranjang[kode] || 0) > b.stok)) toast(b.stok > 0 ? 'Stok tinggal ' + angka(b.stok) + '. Kelebihannya jadi pre order.' : 'Stok habis, masuk pre order.');
     if (q) keranjang[kode] = q; else delete keranjang[kode];
     delete catatanUbah[kode];
     simpan.tulis('keranjang', keranjang);
@@ -344,11 +351,18 @@
     }
     const lepas = Object.keys(catatanUbah).filter(k => k[0] === '-').map(k => '<div class="ubah" style="margin:0 0 10px">' + esc(catatanUbah[k]) + '</div>').join('');
     $('krIsi').innerHTML = lepas + (isi.length ? isi.map(i => '<div class="kb">' + gambar(i.b) + '<div><b>' + esc(i.b.nama) + '</b><span class="muted">' + rp(i.b.harga) + (i.b.satuan ? ' /' + esc(i.b.satuan) : '') + '</span>' +
-      (catatanUbah[i.b.kode] ? '<div class="ubah">' + esc(catatanUbah[i.b.kode]) + '</div>' : '') + '<div class="br">' + kontrolJumlah(i.b, i.qty) + '<div style="text-align:right"><strong>' + rp(Math.round(i.b.harga * i.qty)) + '</strong><br><button type="button" class="hapus" data-hapus="' + esc(i.b.kode) + '" aria-label="Hapus ' + esc(i.b.nama) + '">Hapus</button></div></div></div></div>').join('')
+      (catatanUbah[i.b.kode] ? '<div class="ubah">' + esc(catatanUbah[i.b.kode]) + '</div>' : '') + porsiKeranjang(i) + '<div class="br">' + kontrolJumlah(i.b, i.qty) + '<div style="text-align:right"><strong>' + rp(Math.round(i.b.harga * i.qty)) + '</strong><br><button type="button" class="hapus" data-hapus="' + esc(i.b.kode) + '" aria-label="Hapus ' + esc(i.b.nama) + '">Hapus</button></div></div></div></div>').join('')
       : '<div class="kosong"><b>Keranjang masih kosong</b>Pilih barang dulu, lalu kembali ke sini.</div>');
     $('krTotal').textContent = rp(totalKeranjang()); $('kirim').textContent = 'Pesan sekarang'; $('kirim').disabled = sibuk;
-    $('krKet').textContent = form.cara.value === 'Antar' ? 'Total barang, belum termasuk ongkir' : 'Total barang';
+    $('krKet').textContent = ketTotal();
   }
+  // Satu barang yang melebihi stok ditampilkan terpisah: bagian ready dan bagian pre order
+  function porsiKeranjang(i) {
+    const p = porsi(i.b, i.qty);
+    if (!p.po) return '';
+    return ['siap', 'po'].filter(k => p[k] > 0).map(k => '<div class="porsi"><span>' + TANDA[k] + ' ' + angka(p[k]) + ' ' + esc(i.b.satuan) + '</span><span>' + rp(Math.round(i.b.harga * p[k])) + '</span></div>').join('');
+  }
+  const ketTotal = () => (form.cara.value === 'Antar' ? 'Total barang, belum termasuk ongkir' : 'Total barang') + (isiKeranjang().some(i => porsi(i.b, i.qty).po > 0) ? ' · termasuk pre order' : '');
   function bukaKeranjang() {
     $('detail').close(); $('krGalat').hidden = true; tampilKeranjang();
     if (!$('keranjang').open) $('keranjang').showModal();
@@ -373,7 +387,7 @@
       if (nama.length < 2) return galat('Isi nama Anda.', $('fNama'));
       if (!/^(62|0)?8\d{7,12}$/.test(hp)) return galat('No. WhatsApp belum benar. Contoh: 081234567890', $('fHp'));
       if (cara === 'Antar' && alamat.length < 8) return galat('Isi alamat lengkap untuk pengantaran.', $('fAlamat'));
-      tunda = { total: totalKeranjang(), data: { clientId: idBaru(), nama, noHp: hp, cara, alamat: cara === 'Antar' ? alamat : '', catatan: $('fCatatan').value.trim(), situs: $('fSitus').value, items: isiKeranjang().map(i => ({ kode: i.b.kode, qty: i.qty, harga: i.b.harga })) } };
+      tunda = { total: totalKeranjang(), data: { clientId: idBaru(), nama, noHp: hp, cara, alamat: cara === 'Antar' ? alamat : '', catatan: $('fCatatan').value.trim(), situs: $('fSitus').value, items: isiKeranjang().map(i => ({ kode: i.b.kode, qty: i.qty, harga: i.b.harga, po: porsi(i.b, i.qty).po })) } };
     } else tunda.data.ulang = true;
     simpan.tulis('tunda', tunda);
     sibuk = true; galat(''); tampilKeranjang();
@@ -404,7 +418,9 @@
         if (!b) return;
         if (x.hilang) { b.stok = 0; return; }
         if (x.harga !== b.harga) catatanUbah[x.kode] = 'Harga berubah dari ' + rp(b.harga) + ' menjadi ' + rp(x.harga) + '.';
-        b.harga = x.harga; b.coret = x.coret; b.stok = x.stok;
+        const q = keranjang[x.kode] || 0;
+        if (x.preOrder && q > x.stok && q - x.stok > porsi(b, q).po) catatanUbah[x.kode] = 'Stok tinggal ' + angka(x.stok) + ', sisanya jadi pre order. Tekan Pesan lagi bila setuju.';
+        b.harga = x.harga; b.coret = x.coret; b.stok = x.stok; b.preOrder = x.preOrder;
       });
       samakan(); tampilDaftar();
     }
@@ -419,31 +435,47 @@
     if (lama) Object.keys(p).forEach(k => { if (p[k] !== '') lama[k] = p[k]; }); else pesananSaya.unshift(p);
     pesananSaya = pesananSaya.slice(0, 30); simpan.tulis('pesanan', pesananSaya); hitungPesanan();
   }
-  const ringkas = p => ({ kode: p.kode, nomor: p.nomor, total: p.total, status: p.status, tanggal: p.tanggal });
+  const jalan = p => p.status !== 'Selesai' && p.status !== 'Dibatalkan';
+  const adaPre = p => jalan(p) && p.items.some(i => i.siap < i.qty);
+  const ringkas = p => ({ kode: p.kode, nomor: p.nomor, total: p.total, status: p.status, tanggal: p.tanggal, pre: adaPre(p) });
+  // Simpan pesanan yang baru dibaca; pesanan lanjutan pre order ikut masuk "Pesanan saya"
+  async function catat(p) {
+    ingatPesanan(ringkas(p));
+    if (!p.lanjutan || pesananSaya.some(x => x.kode === p.lanjutan.kode)) return;
+    const r = await panggil('getPesanan', [p.lanjutan.kode]).catch(() => null);
+    if (r && r.success) ingatPesanan(ringkas(r.pesanan));
+  }
   function hitungPesanan() {
     const n = pesananSaya.filter(p => p.status !== 'Selesai' && p.status !== 'Dibatalkan').length;
     $('jmlPesanan').hidden = !n; $('jmlPesanan').textContent = n;
   }
   const KEMBALI = '<a class="kembali" href="#">' + IKON.balik + 'Kembali belanja</a>';
   function tampilDaftarPesanan() {
-    $('pesanan').innerHTML = KEMBALI + '<h2>Pesanan saya</h2>' + (pesananSaya.length ? pesananSaya.map(p => '<a class="kotak pj" href="#p=' + esc(p.kode) + '"><span><b>' + esc(p.nomor) + '</b><span class="muted">' + (p.tanggal ? F.tgl(p.tanggal) + ' · ' : '') + rp(p.total) + '</span></span><span class="lencana ' + esc(p.status) + '">' + (STATUS[p.status] || '') + '</span></a>').join('')
+    $('pesanan').innerHTML = KEMBALI + '<h2>Pesanan saya</h2>' + (pesananSaya.length ? pesananSaya.map(p => '<a class="kotak pj" href="#p=' + esc(p.kode) + '"><span><b>' + esc(p.nomor) + (p.pre && jalan(p) ? ' <span class="tanda po">Pre order</span>' : '') + '</b><span class="muted">' + (p.tanggal ? F.tgl(p.tanggal) + ' · ' : '') + rp(p.total) + '</span></span><span class="lencana ' + esc(p.status) + '">' + (STATUS[p.status] || '') + '</span></a>').join('')
       + '<p class="muted" style="margin-top:14px">Hanya pesanan dari HP ini yang tampil di sini. Member bisa melihat semua pesanannya di halaman kartu member.</p>' : '<div class="kosong"><b>Belum ada pesanan</b>Pesanan yang Anda buat dari HP ini akan muncul di sini.</div>');
   }
   function teksKabar(p) {
     return 'Halo ' + (data ? data.toko.nama : 'Faza Mart') + ', saya ' + p.nama + ' baru memesan lewat web.\nNo. pesanan: ' + p.nomor + '\n\n' +
-      p.items.map(i => '- ' + i.nama + ' ' + angka(i.qty) + ' ' + i.satuan + ' x ' + rp(i.harga)).join('\n') + '\n\nTotal: ' + rp(p.total) + '\n' + (p.cara === 'Antar' ? 'Minta diantar' : 'Diambil di toko') + '\n' + linkPesanan(p.kode);
+      [].concat.apply([], p.items.map(i => (i.siap < i.qty ? [[i.siap, ''], [bulat2(i.qty - i.siap), ' (pre order)']] : [[i.qty, '']]).filter(x => x[0] > 0).map(x => '- ' + i.nama + ' ' + angka(x[0]) + ' ' + i.satuan + ' x ' + rp(i.harga) + x[1]))).join('\n') + '\n\nTotal: ' + rp(p.total) + '\n' + (p.cara === 'Antar' ? 'Minta diantar' : 'Diambil di toko') + '\n' + linkPesanan(p.kode);
   }
   function tampilPesanan(p) {
     const antar = p.cara === 'Antar', tahap = ['Baru', 'Diterima', 'Siap', 'Selesai'].indexOf(p.status), tunggu = !p.disetujui && (p.status === 'Diterima' || p.status === 'Siap');
     const judul = p.status === 'Baru' ? 'Menunggu dicek toko' : p.status === 'Siap' ? (antar ? 'Sedang diantar' : 'Siap diambil') : p.status === 'Diterima' ? (p.disetujui ? 'Sedang disiapkan' : 'Periksa rincian akhir') : p.status === 'Selesai' ? 'Pesanan selesai' : 'Pesanan dibatalkan';
     const ket = p.status === 'Baru' ? 'Toko akan memeriksa stok' + (antar ? ' dan ongkir' : '') + ', lalu mengabari Anda lewat WhatsApp.' : p.status === 'Diterima' ? (p.disetujui ? 'Terima kasih, rincian sudah Anda setujui.' : 'Toko sudah menerima pesanan. Setujui totalnya supaya barang disiapkan.') : p.status === 'Siap' ? (antar ? 'Pesanan dalam perjalanan ke alamat Anda.' : 'Silakan ambil di toko dan sebutkan nomor pesanan.') : p.status === 'Selesai' ? (p.poin ? 'Anda mendapat ' + angka(p.poin) + ' poin dari belanja ini.' : 'Terima kasih sudah berbelanja.') : (p.alasan || '');
+    const pre = adaPre(p), semuaPre = pre && !p.items.some(i => i.siap > 0);
     const baris = i => {
+      const porsiI = !pre ? [[i.qty, '']] : [[i.siap, 'siap'], [bulat2(i.qty - i.siap), 'po']].filter(x => x[0] > 0);
+      return porsiI.map((x, n) => satu(i, x[0], x[1], n === 0)).join('');
+    };
+    const satu = (i, qty, jenis, pertama) => {
       const baru = !i.qtyAwal, h = !baru && i.hargaAwal !== i.harga, q = !baru && i.qtyAwal !== i.qty;
-      return '<div class="r"><span>' + esc(i.nama) + '<span class="muted" style="display:block">' + angka(i.qty) + ' ' + esc(i.satuan) + ' × ' + rp(i.harga) + '</span>' +
-        (baru || h || q ? '<span class="ubah" style="display:inline-block">' + (baru ? 'Ditambahkan toko' : [q ? 'Jumlah semula ' + angka(i.qtyAwal) : '', h ? 'Harga semula ' + rp(i.hargaAwal) : ''].filter(Boolean).join(' · ')) + '</span>' : '') + '</span><b>' + rp(Math.round(i.qty * i.harga)) + '</b></div>';
+      return '<div class="r"><span>' + esc(i.nama) + (jenis ? ' ' + TANDA[jenis] : '') + '<span class="muted" style="display:block">' + angka(qty) + ' ' + esc(i.satuan) + ' × ' + rp(i.harga) + '</span>' +
+        (pertama && (baru || h || q) ? '<span class="ubah" style="display:inline-block">' + (baru ? 'Ditambahkan toko' : [q ? 'Jumlah semula ' + angka(i.qtyAwal) : '', h ? 'Harga semula ' + rp(i.hargaAwal) : ''].filter(Boolean).join(' · ')) + '</span>' : '') + '</span><b>' + rp(Math.round(qty * i.harga)) + '</b></div>';
     };
     const kabar = p.status !== 'Selesai' && p.status !== 'Dibatalkan' ? waLink(p.status === 'Baru' ? teksKabar(p) : 'Halo ' + data.toko.nama + ', saya ' + p.nama + ' ingin bertanya tentang pesanan ' + p.nomor + '.\n' + linkPesanan(p.kode)) : '';
-    $('pesanan').innerHTML = KEMBALI + '<section class="kotak"><div class="muted">Pesanan ' + esc(p.nomor) + ' · ' + F.tgl(p.tanggal) + ' ' + esc(p.tanggal.slice(11, 16)) + ' WITA</div><div class="st">' + judul + '</div><div>' + esc(ket) + '</div>' +
+    $('pesanan').innerHTML = KEMBALI + '<section class="kotak"><div class="muted">Pesanan ' + esc(p.nomor) + ' · ' + F.tgl(p.tanggal) + ' ' + esc(p.tanggal.slice(11, 16)) + ' WITA</div><div class="st">' + (semuaPre && p.status === 'Diterima' && p.disetujui ? 'Pre order: menunggu stok' : judul) + '</div><div>' + esc(ket) + '</div>' +
+      (pre ? '<p class="muted" style="margin-top:6px">' + (semuaPre ? 'Barang pre order disiapkan setelah stok datang.' : 'Barang ready diserahkan lebih dulu, barang pre order menyusul setelah stok datang.') + '</p>' : '') +
+      (p.lanjutan ? '<a class="tombol garis" style="margin-top:12px" href="#p=' + esc(p.lanjutan.kode) + '">Lihat pesanan lanjutan ' + esc(p.lanjutan.nomor) + '</a>' : '') +
       (p.status === 'Dibatalkan' ? '' : '<ol class="langkah">' + ['Dipesan', 'Diterima', antar ? 'Diantar' : 'Siap', 'Selesai'].map((t, i) => '<li class="' + (i <= tahap ? 'ya' : '') + (i === tahap ? ' kini' : '') + '"' + (i === tahap ? ' aria-current="step"' : '') + '>' + t + '</li>').join('') + '</ol>') + '</section>' +
       '<section class="kotak"><h2 style="margin-top:0">Rincian pesanan</h2>' + p.items.map(baris).join('') + p.biaya.map(b => '<div class="r"><span>' + esc(b.nama) + '</span><b>' + rp(b.jumlah) + '</b></div>').join('') + '<div class="r jumlah"><span>Total</span><span>' + rp(p.total) + '</span></div>' +
       (p.status === 'Baru' && antar ? '<p class="muted">Belum termasuk ongkir.</p>' : '') + '</section>' +
@@ -459,7 +491,8 @@
       const r = await panggil('getPesanan', [kode]);
       if (pantauKode !== kode) return;
       if (!r.success) { $('pesanan').innerHTML = KEMBALI + '<div class="kosong"><b>Pesanan tidak ditemukan</b>Periksa lagi link pesanan Anda.</div>'; return; }
-      ingatPesanan(ringkas(r.pesanan));
+      await catat(r.pesanan);
+      if (pantauKode !== kode) return;
       if (JSON.stringify(r.pesanan) !== JSON.stringify(pantau)) tampilPesanan(r.pesanan);
     } catch (e) {
       console.error(e);
@@ -488,10 +521,10 @@
     tampilMelayang(); scrollTo(0, toko ? gulir : 0);
   }
   async function segarkanPesanan() {
-    const jalan = pesananSaya.filter(p => p.status !== 'Selesai' && p.status !== 'Dibatalkan').slice(0, 4);
-    const hasil = await Promise.all(jalan.map(p => panggil('getPesanan', [p.kode]).catch(() => null)));
-    hasil.forEach(r => { if (r && r.success) ingatPesanan(ringkas(r.pesanan)); });
-    if (location.hash === '#pesanan' && jalan.length) tampilDaftarPesanan();
+    const aktif = pesananSaya.filter(jalan).slice(0, 4);
+    const hasil = await Promise.all(aktif.map(p => panggil('getPesanan', [p.kode]).catch(() => null)));
+    for (const r of hasil) if (r && r.success) await catat(r.pesanan);
+    if (location.hash === '#pesanan' && aktif.length) tampilDaftarPesanan();
   }
   async function muat() {
     segar = Date.now();
@@ -532,7 +565,7 @@
   document.addEventListener('change', e => { const w = e.target.closest('.jml'); if (w) aturJumlah(w.dataset.kode, e.target.value.replace(/\./g, '').replace(',', '.')); });
   form.addEventListener('submit', e => { e.preventDefault(); if (!(document.activeElement && document.activeElement.closest('#krIsi .jml'))) kirim(); else document.activeElement.blur(); });
   form.addEventListener('input', simpanIsian);
-  form.addEventListener('change', () => { simpanIsian(); if (!tunda) $('krKet').textContent = form.cara.value === 'Antar' ? 'Total barang, belum termasuk ongkir' : 'Total barang'; });
+  form.addEventListener('change', () => { simpanIsian(); if (!tunda) $('krKet').textContent = ketTotal(); });
   $('keranjang').addEventListener('cancel', e => { if (sibuk) e.preventDefault(); });
   let jeda; $('cari').addEventListener('input', () => { clearTimeout(jeda); jeda = setTimeout(() => { tampilDaftar(); keAtasDaftar(); }, 120); });
   $('urut').addEventListener('change', tampilDaftar);

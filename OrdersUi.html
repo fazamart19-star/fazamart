@@ -26,6 +26,9 @@ async function cekOrderBaru() {
       if (lama) bunyiOrder();
     }
     if (lama && JSON.stringify(lama) !== JSON.stringify(r)) segarkanOrders();
+    // Pesanan yang tadi menunggu stok dan sekarang lengkap
+    const datang = lama && lama.pre ? lama.pre.filter(id => r.buka.indexOf(id) !== -1 && r.pre.indexOf(id) === -1).length : 0;
+    if (datang) { showToast('Stok pre order sudah datang untuk ' + datang + ' pesanan', 'success'); bunyiOrder(); }
   } catch (e) {
     // Server lama belum punya fungsi ini: berhenti sampai halaman dimuat ulang
     if (e && (e.code === 'NOT_ALLOWED' || /tidak dikenal|not a function/i.test(String(e.message)))) { clearInterval(_orPantau); _orPantau = 'mati'; }
@@ -119,19 +122,26 @@ function umurOrder(s) {
 // Penjualan dari pesanan ini masih di antrean simpan
 function orderAntre(id) { return saveQueue.jobs.some(j => j.kind === 'penjualan' && j.args && j.args[0] && j.args[0].idOrder === id); }
 
+const OR_JALAN = ['Baru', 'Diterima', 'Siap'];
+// Jumlah pre order satu barang (server mengirim it.siap untuk pesanan yang masih berjalan)
+function _orPo(it) { return it.siap === undefined ? 0 : Math.round((it.qty - it.siap) * 100) / 100; }
+function _orAdaPre(o) { return OR_JALAN.indexOf(o.status) !== -1 && o.items.some(it => _orPo(it) > 0); }
+
 function renderPesanan() {
-  const jalan = ['Baru', 'Diterima', 'Siap'], hitung = s => _orders.filter(o => s === 'Berjalan' ? jalan.indexOf(o.status) !== -1 : o.status === s).length;
-  const list = _orders.filter(o => _orSaring === 'Berjalan' ? jalan.indexOf(o.status) !== -1 : o.status === _orSaring);
+  const jalan = OR_JALAN, cocok = (o, s) => s === 'Berjalan' ? jalan.indexOf(o.status) !== -1 : s === 'Pre order' ? _orAdaPre(o) : o.status === s;
+  const hitung = s => _orders.filter(o => cocok(o, s)).length;
+  const list = _orders.filter(o => cocok(o, _orSaring));
   if (_orSaring === 'Berjalan') list.sort((a, b) => jalan.indexOf(a.status) - jalan.indexOf(b.status) || a.tanggal.localeCompare(b.tanggal));  // yang paling lama menunggu di atas
   const buka = kartuTokoData().buka;
   $('orBody').innerHTML = (buka ? '' : `<div class="mb-ingat or-tutup"><span>Pemesanan online sedang <b>ditutup</b>. Pembeli hanya bisa melihat barang.</span>${state.user.role === 'Admin' ? '<button class="btn-sm btn-primary" onclick="setOrTab(\'kartu\')">Atur di Kartu Toko</button>' : ''}</div>`) +
-    `<div class="filter-bar">${['Berjalan'].concat(jalan, 'Selesai', 'Dibatalkan').map(s => `<button class="filter-chip ${_orSaring === s ? 'active' : ''}" onclick="_orSaring = '${s}'; renderPesanan()">${s}${jalan.concat('Berjalan').indexOf(s) !== -1 && hitung(s) ? ' (' + hitung(s) + ')' : ''}</button>`).join('')}</div>` +
+    `<div class="filter-bar">${['Berjalan'].concat(jalan, 'Pre order', 'Selesai', 'Dibatalkan').map(s => `<button class="filter-chip ${_orSaring === s ? 'active' : ''}" onclick="_orSaring = '${s}'; renderPesanan()">${s}${jalan.concat('Berjalan', 'Pre order').indexOf(s) !== -1 && hitung(s) ? ' (' + hitung(s) + ')' : ''}</button>`).join('')}</div>` +
     (list.length ? `<div class="or-grid">${list.map(o => {
       const antre = orderAntre(o.id);
       return `<button type="button" class="card or-kartu ${o.status === 'Baru' ? 'baru' : ''}" onclick='bukaOrder(${jsArg(o.id)})'>
         <span class="or-atas"><b>${escapeHtml(o.namaKontak || o.nama)}</b><span class="badge ${antre ? 'neutral' : OR_BADGE[o.status]}">${antre ? 'Sedang disimpan' : o.status}</span></span>
         <span class="text-xs text-muted">${escapeHtml(o.nomor)} · ${umurOrder(o.tanggal)} · ${o.cara === 'Antar' ? 'Diantar' : 'Ambil di toko'}</span>
-        <span class="or-isi">${o.items.slice(0, 3).map(i => `<span>${escapeHtml(i.nama)}<i>${fmtNum(i.qty)} ${escapeHtml(i.satuan)}</i></span>`).join('')}${o.items.length > 3 ? `<span class="text-muted">dan ${o.items.length - 3} barang lain</span>` : ''}</span>
+        ${_orAdaPre(o) ? `<span><span class="badge warning">${o.items.some(i => i.siap > 0) ? 'Sebagian pre order' : 'Pre order · menunggu stok'}</span></span>` : ''}
+        <span class="or-isi">${o.items.slice(0, 3).map(i => `<span>${escapeHtml(i.nama)}<i>${fmtNum(i.qty)} ${escapeHtml(i.satuan)}${_orPo(i) > 0 ? ' · PO ' + fmtNum(_orPo(i)) : ''}</i></span>`).join('')}${o.items.length > 3 ? `<span class="text-muted">dan ${o.items.length - 3} barang lain</span>` : ''}</span>
         <span class="or-bawah"><b>${fmtRp(o.total)}</b>${o.status === 'Diterima' || o.status === 'Siap' ? `<span class="text-xs ${o.disetujui ? 'or-setuju' : 'text-muted'}">${o.disetujui ? '✓ Disetujui pembeli' : 'Menunggu persetujuan'}</span>` : o.alasan ? `<span class="text-xs text-muted">${escapeHtml(o.alasan)}</span>` : ''}</span></button>`;
     }).join('')}</div>` : `<div class="card"><div class="empty-state">${_orders.length ? 'Tidak ada pesanan dengan status ini.' : 'Belum ada pesanan. Bagikan Kartu Toko supaya pelanggan bisa memesan dari HP.'}</div></div>`);
 }
@@ -164,7 +174,7 @@ function renderOrderDetail() {
   $('orDetail').innerHTML = `
     <div class="or-kepala"><dl class="mb-info">${info('Pemesan', '<b>' + escapeHtml(o.nama) + '</b>')}${info('No. WA', wa)}${info('Waktu', fmMember.tgl(o.tanggal) + ' ' + escapeHtml(o.tanggal.slice(11, 16)) + ' (' + umurOrder(o.tanggal) + ')')}
       ${info('Status', `<span class="badge ${OR_BADGE[o.status]}">${o.status}</span> ${o.disetujui && bisa ? '<span class="or-setuju text-sm">✓ Disetujui pembeli</span>' : ''}`)}
-      ${o.alasan ? info('Alasan', escapeHtml(o.alasan)) : ''}${o.idPenjualan ? info('Penjualan', `<a href="#" onclick='showResi(${jsArg(o.idPenjualan)}); return false'>${escapeHtml(o.idPenjualan)}</a>`) : ''}</dl>
+      ${o.alasan ? info('Alasan', escapeHtml(o.alasan)) : ''}${o.induk ? info('Lanjutan', 'Sisa pre order dari pesanan ' + escapeHtml(o.nomor.replace(/-\d+$/, ''))) : ''}${o.idPenjualan ? info('Penjualan', `<a href="#" onclick='showResi(${jsArg(o.idPenjualan)}); return false'>${escapeHtml(o.idPenjualan)}</a>`) : ''}</dl>
       ${o.catatan ? `<div class="mb-contoh"><b>Catatan pembeli</b><div>${escapeHtml(o.catatan)}</div></div>` : ''}</div>` +
     (bisa ? _orFormHtml(o) : _orRincianHtml(o));
   if (bisa) { renderOrItems(); renderOrBiaya(); _orKontak(); }
@@ -173,7 +183,7 @@ function renderOrderDetail() {
 function _orRincianHtml(o) {
   const baris = (a, b, c) => `<div class="total-row ${c || ''}"><span>${a}</span><span class="num">${fmtRp(b)}</span></div>`;
   return (orderAntre(o.id) ? '<div class="mb-ingat">Penjualan dari pesanan ini sedang disimpan. Lihat Antrean Simpan bila gagal.</div>' : '') +
-    `<div class="totals-box">${o.items.map(i => baris(escapeHtml(i.nama) + ' <small class="text-muted">' + fmtNum(i.qty) + ' ' + escapeHtml(i.satuan) + ' × ' + fmtRp(i.harga) + '</small>', Math.round(i.qty * i.harga))).join('')}
+    `<div class="totals-box">${o.items.map(i => baris(escapeHtml(i.nama) + ' <small class="text-muted">' + fmtNum(i.qty) + ' ' + escapeHtml(i.satuan) + ' × ' + fmtRp(i.harga) + (_orPo(i) > 0 ? ' · PO ' + fmtNum(_orPo(i)) : '') + '</small>', Math.round(i.qty * i.harga))).join('')}
       ${o.biaya.map(b => baris(escapeHtml(b.nama), b.jumlah)).join('')}${baris('TOTAL', o.total, 'grand')}</div>
     <div class="modal-footer" style="margin:20px -24px -24px;"><button class="btn-secondary" onclick="closeModal()">Tutup</button></div>`;
 }
@@ -247,8 +257,16 @@ function renderOrItems() {
 function _orKetItem(i) {
   const it = _or.items[i], el = $('or_ket_' + i);
   if (!el) return;
-  const stok = it.kode ? _orStok(it.kode) : 0, ket = [];
-  if (it.kode) ket.push(Number(it.qty) > stok ? `<span class="or-awas">Stok kurang, tersedia ${fmtNum(stok)}</span>` : 'Tersedia ' + fmtNum(stok) + ' ' + escapeHtml(it.satuan));
+  const ket = [];
+  if (it.kode) {
+    // Pembagian dari server selama barang & jumlahnya belum diubah; selain itu perkiraan dari stok bebas
+    const asal = _or.o.items.find(x => x.kode === it.kode), qty = Number(it.qty) || 0;
+    const ada = Math.max(0, _orStok(it.kode)), siap = asal && asal.siap !== undefined && asal.qty === qty ? asal.siap : Math.min(qty, ada);
+    const po = Math.round((qty - siap) * 100) / 100, b = _orBarang(it.kode);
+    ket.push(po <= 0 ? 'Tersedia ' + fmtNum(ada) + ' ' + escapeHtml(it.satuan)
+      : b && b.PreOrder === false ? `<span class="or-awas">Stok kurang, tersedia ${fmtNum(siap)}</span>`
+      : `Ready ${fmtNum(siap)} · <span class="or-awas">Pre order ${fmtNum(po)}</span>`);
+  }
   if (it.qtyAwal && Number(it.harga) !== it.hargaAwal) ket.push('harga saat dipesan ' + fmtRp(it.hargaAwal));
   if (it.qtyAwal && Number(it.qty) !== it.qtyAwal) ket.push('jumlah dipesan ' + fmtNum(it.qtyAwal));
   el.innerHTML = ket.join(' · ');
@@ -364,31 +382,40 @@ async function konfirmasiOrder() {
 
 /** Rincian pesanan sebagai gambar, teks WA, dan PDF (alat yang sama dengan rekap piutang). */
 function showRekapOrder(o) {
+  // Barang ready dan pre order ditulis terpisah, walau barangnya sama
+  const bagi = pre => o.items.map(i => { const q = pre ? _orPo(i) : Math.round((i.qty - _orPo(i)) * 100) / 100; return q > 0 ? { nama: i.nama, qty: q, satuan: i.satuan, harga: i.harga, subTotal: Math.round(q * i.harga), pre: pre } : null; }).filter(Boolean);
   return bukaRekap({
     jenis: 'Pesanan', nama: o.namaKontak || o.nama, noHp: o.noHp, totalSisa: o.total, status: o.status, cara: o.cara, alamat: o.alamat, disetujui: !!o.disetujui,
     nomor: o.nomor, link: TOKO_URL + '#p=' + o.kode,
-    nota: [{ id: o.nomor, tanggal: o.tanggal, items: o.items.map(i => ({ nama: i.nama, qty: i.qty, satuan: i.satuan, harga: i.harga, subTotal: Math.round(i.qty * i.harga) })), biaya: o.biaya, total: o.total, sisa: o.total, cicilan: [] }]
+    nota: [{ id: o.nomor, tanggal: o.tanggal, items: bagi(false).concat(bagi(true)), biaya: o.biaya, total: o.total, sisa: o.total, cicilan: [] }]
   });
 }
 
 // Buka form Penjualan yang sudah terisi; transaksi & status Selesai ditulis bersama di server
 async function selesaikanOrder() {
-  const o = await _orPastikanTersimpan();
+  const tersimpan = await _orPastikanTersimpan();
+  if (!tersimpan) return;
+  const o = await _orBaca(tersimpan.id);  // pembagian ready / pre order menurut stok saat ini
   if (!o) return;
+  const ready = o.items.map(i => Object.assign({}, i, { qty: Math.round((i.qty - _orPo(i)) * 100) / 100 })).filter(i => i.qty > 0);
+  if (!ready.length) { showToast('Semua barang pesanan ini masih pre order. Catat pembeliannya dulu.', 'warning'); return; }
   const ongkir = o.biaya.reduce((s, b) => s + b.jumlah, 0);
   await reopenPenjualan({
-    idOrder: o.id, tanggal: todayStr(), pelanggan: o.namaKontak || '', diskon: 0, biayaLain: ongkir, totalBayar: o.total, metodeBayar: 'Tunai',
-    items: o.items.map(i => ({ kodeBarang: i.kode, namaBarang: i.nama, qty: i.qty, hargaJual: i.harga, subTotal: Math.round(i.qty * i.harga) })),
+    idOrder: o.id, sisaPre: o.items.filter(i => _orPo(i) > 0).map(i => i.kode), tanggal: todayStr(), pelanggan: o.namaKontak || '', diskon: 0, biayaLain: ongkir,
+    totalBayar: ready.reduce((s, i) => s + Math.round(i.qty * i.harga), 0) + ongkir, metodeBayar: 'Tunai',
+    items: ready.map(i => ({ kodeBarang: i.kode, namaBarang: i.nama, qty: i.qty, hargaJual: i.harga, subTotal: Math.round(i.qty * i.harga) })),
     catatan: ['Pesanan ' + o.nomor + (o.namaKontak ? '' : ' (' + o.nama + ')')].concat(o.biaya.map(b => b.nama + ' ' + _rkRp(b.jumlah))).join('; ')
   });
 }
 
 // Keterangan di atas form Penjualan yang berasal dari pesanan
-function orderInfoForm(idOrder) {
+function orderInfoForm(idOrder, sisaPre) {
   const o = _orders.find(x => x.id === idOrder), box = $('pj_poinBox');
   if (!box) return;
   const biaya = o ? o.biaya.reduce((s, b) => s + b.jumlah, 0) : 0;
+  const menyusul = o ? o.items.filter(i => (sisaPre || []).indexOf(i.kode) !== -1 && _orPo(i) > 0) : [];
   box.insertAdjacentHTML('beforebegin', `<div class="mb-contoh"><b>Menyelesaikan pesanan ${escapeHtml(o ? o.nomor : '')}</b><div>Periksa metode bayar dan Total Bayar. Bila belum lunas, kecilkan Total Bayar; sisanya menjadi piutang.</div>
+    ${menyusul.length ? `<div class="mt-2"><b>Form ini hanya berisi barang yang ready.</b> Pre order berikut otomatis menjadi pesanan lanjutan: ${menyusul.map(i => escapeHtml(i.nama) + ' ' + fmtNum(_orPo(i)) + ' ' + escapeHtml(i.satuan)).join(', ')}.</div>` : ''}
     ${o && o.cara === 'Antar' && biaya ? `<div class="mt-2">Biaya ${fmtRp(biaya)} dihitung sebagai pemasukan. Bila ongkirnya dibayarkan ke kurir, catat juga di Pengeluaran Lain supaya laba tidak terlihat lebih besar.</div>` : ''}</div>`);
 }
 
@@ -413,7 +440,7 @@ function renderKatalogTabel() {
   $('ktTabel').innerHTML = list.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Barang</th><th class="num">Stok</th><th class="num">Harga jual</th><th class="num">Harga promo</th><th>Di toko online</th><th></th></tr></thead><tbody>${list.map(b => {
     const p = _promoBarang(b);
     return `<tr><td class="fw-600"><div class="item-cell">${productThumb(b.KodeBarang, b.NamaBarang, b.GambarUrl)}<span>${escapeHtml(b.NamaBarang)}<div class="text-xs text-muted">${escapeHtml(b.Kategori)} · ${escapeHtml(b.Satuan)}</div></span></div></td>
-      <td class="num">${fmtNum(b.StokSekarang)}${b.Dipesan ? `<div class="text-xs text-muted">dipesan ${fmtNum(b.Dipesan)}</div>` : ''}</td><td class="num fw-600">${b.HargaJual > 0 ? fmtRp(b.HargaJual) : '<span class="or-awas">Belum diisi</span>'}</td>
+      <td class="num">${fmtNum(b.StokSekarang)}${b.Dipesan ? `<div class="text-xs text-muted">dipesan ${fmtNum(b.Dipesan)}</div>` : ''}${b.Dipesan > b.StokSekarang ? `<div class="text-xs or-awas">pre order ${fmtNum(b.Dipesan - Math.max(0, b.StokSekarang))}</div>` : ''}</td><td class="num fw-600">${b.HargaJual > 0 ? fmtRp(b.HargaJual) : '<span class="or-awas">Belum diisi</span>'}</td>
       <td class="num">${p ? `${fmtRp(b.HargaPromo)}<div><span class="badge ${p[0]}">${p[1]}</span></div>` : '-'}</td>
       <td>${b.TampilWeb === false ? '<span class="badge neutral">Disembunyikan</span>' : b.HargaJual > 0 ? '<span class="badge success">Tampil</span>' : '<span class="badge warning">Isi harga dulu</span>'}</td>
       <td class="row-actions"><button class="btn-sm btn-secondary" onclick='showHargaModal(${jsArg(b.KodeBarang)})'>Ubah harga</button>${isAdmin ? `<button class="btn-icon edit" onclick='editBarang(${jsArg(b.KodeBarang)})' title="Edit barang" aria-label="Edit ${escapeHtml(b.NamaBarang)}">✎</button>` : ''}</td></tr>`;

@@ -1516,8 +1516,8 @@ function dashRencana(d) {
     </div>
     ${dashTabel('🛒 Daftar belanja', 'Stok cukup ≤ 14 hari atau di bawah minimum; saran untuk ± 37 hari · perkiraan biaya ' + fmtRp(x.biayaBelanja) + dashSisa(x.belanja.length, x.jumlahBelanja),
       ['Barang', '#Stok', '#Cukup untuk', '#Saran beli', '#Perkiraan biaya'],
-      x.belanja.map(b => [escapeHtml(b.nama), fmtNum(b.stok) + ' ' + escapeHtml(b.sat),
-        `<span class="pill ${b.sisaHari < 7 ? 'danger' : 'warn'}">${b.sisaHari < 1 ? 'habis' : Math.floor(b.sisaHari) + ' hari'}</span>`,
+      x.belanja.map(b => [escapeHtml(b.nama) + (b.po ? `<div class="text-xs or-awas" style="white-space:nowrap">pre order kurang ${fmtNum(b.po)}</div>` : ''), fmtNum(b.stok) + ' ' + escapeHtml(b.sat),
+        `<span class="pill ${b.sisaHari < 7 ? 'danger' : 'warn'}">${b.po ? 'kurang' : b.sisaHari < 1 ? 'habis' : Math.floor(b.sisaHari) + ' hari'}</span>`,
         `<b>${fmtNum(b.saran)} ${escapeHtml(b.sat)}</b>`, fmtRp(b.biaya)]),
       'Belum ada yang perlu dibeli')}`;
 }
@@ -1826,7 +1826,7 @@ function renderBarangTable(data) {
       <td class="num">
         <span class="badge ${b.StokSekarang <= b.StokMinimum ? (b.StokSekarang <= 0 ? 'danger' : 'warning') : 'success'}">
           ${fmtNum(b.StokSekarang)}
-        </span>${b.Dipesan ? `<div class="text-xs text-muted">dipesan ${fmtNum(b.Dipesan)}</div>` : ''}
+        </span>${b.Dipesan ? `<div class="text-xs text-muted">dipesan ${fmtNum(b.Dipesan)}</div>` : ''}${b.Dipesan > b.StokSekarang ? `<div class="text-xs or-awas">kurang ${fmtNum(b.Dipesan - Math.max(0, b.StokSekarang))}</div>` : ''}
       </td>
       <td class="num text-muted">${fmtNum(b.StokMinimum)}</td>
       <td><span class="badge ${b.Status === 'Aktif' ? 'success' : 'neutral'}">${b.Status}</span></td>
@@ -1886,6 +1886,7 @@ function showAddBarangModal(barang) {
         <label for="b_deskripsi">Deskripsi di toko online</label>
         <textarea id="b_deskripsi" rows="2" maxlength="600" placeholder="contoh: ukuran, isi, keunggulan">${escapeHtml(barang ? barang.Deskripsi || '' : '')}</textarea>
         <label class="kt-buka mt-2"><input type="checkbox" id="b_web" ${barang && barang.TampilWeb === false ? '' : 'checked'}> <span>Tampilkan di toko online</span></label>
+        <label class="kt-buka mt-2"><input type="checkbox" id="b_po" ${barang && barang.PreOrder === false ? '' : 'checked'}> <span>Boleh pre order<small>Pembeli bisa memesan melebihi stok.</small></span></label>
       </div>
       <div class="field full">
         <label>Foto Produk</label>
@@ -1979,7 +1980,8 @@ async function saveBarang(isEdit) {
     hargaJual: Number($('b_harga').value) || 0,
     stokMinimum: Number($('b_min').value) || 0,
     deskripsi: $('b_deskripsi').value.trim(),
-    tampilWeb: $('b_web').checked
+    tampilWeb: $('b_web').checked,
+    preOrder: $('b_po').checked
   };
   if (isEdit) data.status = $('b_status').value;
   if (!data.kodeBarang || !data.namaBarang || !data.satuan) {
@@ -3169,6 +3171,7 @@ function renderPenjualanTable() {
 async function showAddPenjualanModal(opts) {
   window.penjualanEditId = null;
   window.penjualanOrderId = null;  // diisi reopenPenjualan bila menyelesaikan pesanan (menu Orders)
+  window.penjualanSisaPre = [];    // barang pesanan yang sisanya pre order → jadi pesanan lanjutan
   window.penjualanEditQty = {};
   penjualanItems = [];
   // Form dibuka langsung dari cache barang (prefetch); stok disegarkan di latar belakang.
@@ -3434,7 +3437,7 @@ async function savePenjualan() {
     catatan: $('pj_catatan').value.trim(),
     poinDipakai: potPoin ? _pf.pakai : 0
   };
-  if (window.penjualanOrderId && !window.penjualanEditId) data.idOrder = window.penjualanOrderId;
+  if (window.penjualanOrderId && !window.penjualanEditId) { data.idOrder = window.penjualanOrderId; data.sisaPre = window.penjualanSisaPre; }
   // Edit (admin): tetap menunggu server (rollback stok lama + alokasi ulang)
   if (window.penjualanEditId) {
     const res = await api('updatePenjualan', window.penjualanEditId, data);
@@ -3498,7 +3501,7 @@ async function reopenPenjualan(data) {
   $('pj_bayar').value = data.totalBayar || 0;
   $('pj_metode').value = data.metodeBayar || 'Tunai';
   $('pj_catatan').value = data.catatan || '';
-  if (data.idOrder) { window.penjualanOrderId = data.idOrder; orderInfoForm(data.idOrder); }
+  if (data.idOrder) { window.penjualanOrderId = data.idOrder; window.penjualanSisaPre = data.sisaPre || []; orderInfoForm(data.idOrder, window.penjualanSisaPre); }
   renderPenjualanItems();
   poinFormCek(data.poinDipakai || 0);
 }
@@ -3877,13 +3880,16 @@ function _rkTgl(s) {
 
 function _rkTeksBaku(d) {
   if (d.jenis === 'Pesanan') {
+    const po = d.nota && d.nota[0].items.some(x => x.pre) ? ' Barang pre order menyusul setelah stok datang dan dibayar saat diterima.' : '';
     const antar = d.cara === 'Antar', siap = d.status === 'Siap';
-    return {
+    const baku = {
       judul: siap ? (antar ? 'PESANAN DIANTAR' : 'PESANAN SIAP DIAMBIL') : 'KONFIRMASI PESANAN', total: 'Total pesanan', satuan: 'Pesanan ' + d.nomor, akhir: 'Total pesanan',
       pembuka: siap ? (antar ? 'Pesanan Anda sudah disiapkan dan sedang kami antar.' : 'Pesanan Anda sudah siap. Silakan ambil di toko.')
         : 'Pesanan Anda sudah kami terima. Berikut daftar belanja dan totalnya.' + (d.disetujui ? '' : ' Mohon dicek dan disetujui.'),
       penutup: 'Terima kasih sudah berbelanja.'
     };
+    baku.pembuka += po;
+    return baku;
   }
   return d.jenis === 'Piutang'
     ? { judul: 'PENGINGAT TAGIHAN', total: 'Total yang belum dibayar',
@@ -3897,6 +3903,12 @@ function _rkTeksBaku(d) {
 function _rkKunciCatatan(jenis) { return 'fm_rekap_catatan_' + jenis; }
 function _rkCatatan() { return (($('rk_catatan') || {}).value || '').trim(); }
 // Baris tambahan di bawah subtotal (diskon / biaya) dan riwayat pembayaran
+// Judul bagian di rincian pesanan yang berisi pre order: barang ready dulu, lalu yang menyusul
+function _rkBagian(items, i) {
+  if (!items.some(x => x.pre) || (i && !!items[i - 1].pre === !!items[i].pre)) return '';
+  return items[i].pre ? 'Pre order (menyusul setelah stok datang)' : 'Ready';
+}
+
 function _rkRincian(n) {
   if (n.biaya) return n.biaya.map(b => [b.nama, _rkRp(b.jumlah)]);  // pesanan: biaya dirinci satu per satu
   const r = [];
@@ -4070,7 +4082,9 @@ function _rkLukis(ctx, W, d, logo) {
     font(14, 800); teks(n.biaya ? 'Daftar belanja' : 'Nota ' + no + ' · ' + _rkTgl(n.tanggal), kiri, yy, TEKS);
     yy += 17; font(11); teks(n.biaya ? 'Dipesan ' + _rkTgl(n.tanggal) + ' · ' + (d.cara === 'Antar' ? 'Diantar' : 'Ambil di toko') : n.id, kiri, yy, ABU);
     yy += 24;
-    n.items.forEach(it => {
+    n.items.forEach((it, urut) => {
+      const bagian = _rkBagian(n.items, urut);
+      if (bagian) { font(11.5, 800); teks(bagian, kiri, yy, it.pre ? ORANYE_TUA : HIJAU); yy += 20; }
       font(13, 600);
       bungkus(it.nama, kanan - kiri - 130).forEach((b, i) => {
         if (i) yy += 18;
@@ -4139,7 +4153,7 @@ function teksRekap(d, catatan) {
   if (d.jenis === 'Pesanan') {
     const n = d.nota[0];
     return ['*' + baku.judul + ' - ' + toko.nama + '*', 'No. pesanan: ' + d.nomor, '', 'Halo ' + d.nama + ',', baku.pembuka, ''].concat(
-      n.items.map((it, i) => (i + 1) + '. ' + it.nama + '\n    ' + fmtNum(it.qty) + ' ' + it.satuan + ' x ' + _rkRp(it.harga) + ' = ' + _rkRp(it.subTotal)),
+      n.items.map((it, i) => (_rkBagian(n.items, i) ? (i ? '\n' : '') + '_' + _rkBagian(n.items, i) + '_\n' : '') + (i + 1) + '. ' + it.nama + '\n    ' + fmtNum(it.qty) + ' ' + it.satuan + ' x ' + _rkRp(it.harga) + ' = ' + _rkRp(it.subTotal)),
       n.biaya.length ? [''].concat(n.biaya.map(b => b.nama + ': ' + _rkRp(b.jumlah))) : [],
       ['', '*Total: ' + _rkRp(d.totalSisa) + '*'],
       d.cara === 'Antar' && d.alamat ? ['Diantar ke: ' + d.alamat] : [],
@@ -4198,7 +4212,7 @@ function rekapPrintDoc(d, catatan) {
       <h3>${n.biaya ? 'Daftar belanja <small>dipesan ' + _rkTgl(n.tanggal) + ', ' + (d.cara === 'Antar' ? 'diantar' : 'ambil di toko') + '</small>' : `Nota ${i + 1} · ${_rkTgl(n.tanggal)} <small>${e(n.id)}</small>`}</h3>
       <table>
         <thead><tr><th>Barang</th><th class="n">Qty</th><th class="n">Harga</th><th class="n">Subtotal</th></tr></thead>
-        <tbody>${n.items.map(it => `<tr><td>${e(it.nama)}</td><td class="n">${fmtNum(it.qty)} ${e(it.satuan || '')}</td><td class="n">${_rkRp(it.harga)}</td><td class="n">${_rkRp(it.subTotal)}</td></tr>`).join('')}
+        <tbody>${n.items.map((it, i) => `${_rkBagian(n.items, i) ? `<tr class="bagian"><td colspan="4">${_rkBagian(n.items, i)}</td></tr>` : ''}<tr><td>${e(it.nama)}</td><td class="n">${fmtNum(it.qty)} ${e(it.satuan || '')}</td><td class="n">${_rkRp(it.harga)}</td><td class="n">${_rkRp(it.subTotal)}</td></tr>`).join('')}
         ${_rkRincian(n).map(r => baris(r[2], e(r[0]), r[1])).join('')}
         ${baris(baku.akhir ? 'akhir' : 'sisa', baku.akhir || 'Sisa nota ini', _rkRp(n.sisa))}</tbody>
       </table>
@@ -4222,6 +4236,7 @@ function rekapPrintDoc(d, catatan) {
     th, td { padding: 5px 8px; border-bottom: 1px solid #e8ecf4; }
     .n { text-align: right; white-space: nowrap; }
     tr.tebal td { font-weight: 700; } tr.bayar td { color: #15803d; }
+    tr.bagian td { font-weight: 800; color: #d14e0e; padding-top: 10px; }
     tr.sisa td { background: #fef2f2; color: #b91c1c; font-weight: 800; } tr.akhir td { background: #fff1e8; color: #d14e0e; font-weight: 800; }
     .catatan { background: #fff1e8; border: 1px solid #ffd9c4; border-radius: 10px; padding: 10px 16px; margin-top: 18px; white-space: pre-wrap; break-inside: avoid; }
     footer { text-align: center; margin-top: 22px; font-weight: 600; }

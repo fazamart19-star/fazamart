@@ -5,6 +5,9 @@
  * Halaman publik pages/toko.html membaca getToko() dan mengirim buatPesanan().
  * Alur status: Baru → Diterima → Siap → Selesai (atau Dibatalkan).
  *   - Stok baru "dipesan" setelah Diterima. Stok di toko = stok lot − pesanan Diterima/Siap.
+ *   - Pesanan boleh melebihi stok: kelebihannya pre order. Pembagian ready / pre order selalu dihitung
+ *     dari stok saat ini (_tandaiSiap), tidak disimpan. Saat diselesaikan sebagian, sisa pre order
+ *     menjadi pesanan lanjutan (kolom Induk, ID = id induk + '~2').
  *   - Transaksi Penjualan baru dicatat saat Selesai, lewat addPenjualan (data.idOrder).
  *
  * Satu baris = satu pesanan; daftar barang & biaya disimpan sebagai JSON supaya tersimpan
@@ -17,10 +20,10 @@
 
 const ORDER_HEADERS = [
   'IDOrder', 'Kode', 'Tanggal', 'Nama', 'NoHP', 'IDKontak', 'Cara', 'Alamat', 'Catatan', 'Items', 'Biaya',
-  'Total', 'Status', 'DisetujuiPada', 'Alasan', 'IDPenjualan', 'Riwayat', 'Versi', 'DiubahOleh', 'DiubahPada'
+  'Total', 'Status', 'DisetujuiPada', 'Alasan', 'IDPenjualan', 'Riwayat', 'Versi', 'DiubahOleh', 'DiubahPada', 'Induk'
 ];
 const _ORDER_KOLOM_TEKS = ['Kode', 'Nama', 'NoHP', 'Alamat', 'Catatan', 'Alasan'];
-const BARANG_KOLOM_WEB = ['HargaPromo', 'PromoMulai', 'PromoSelesai', 'Deskripsi', 'TampilWeb'];
+const BARANG_KOLOM_WEB = ['HargaPromo', 'PromoMulai', 'PromoSelesai', 'Deskripsi', 'TampilWeb', 'PreOrder'];
 const ORDER_MAKS_BARU_PER_HP = 3;    // pesanan yang belum dicek toko, per No. WA
 const ORDER_MAKS_PER_JAM = 60;       // seluruh toko (penangkal pesanan iseng)
 const ORDER_MAKS_ITEM = 50;
@@ -88,7 +91,7 @@ function _jsonAman(v, bawaan) {
 }
 
 function _bulat2(n) { return Math.round(n * 100) / 100; }
-function _nomorOrder(id) { return String(id).split('-').pop().toUpperCase(); }
+function _nomorOrder(id) { return String(id).split('-').pop().replace('~', '-').toUpperCase(); }
 function _jumlahItem(items) { return items.reduce((s, it) => s + Math.round(it.qty * it.harga), 0); }
 function _jumlahBiaya(biaya) { return biaya.reduce((s, b) => s + b.jumlah, 0); }
 
@@ -114,7 +117,7 @@ function _orderBaris(o) {
     items: _jsonAman(o.Items, []), biaya: _jsonAman(o.Biaya, []), total: Number(o.Total || 0),
     status: String(o.Status), disetujui: o.DisetujuiPada ? formatDateTime(o.DisetujuiPada) : '',
     alasan: String(o.Alasan || ''), idPenjualan: String(o.IDPenjualan || ''), riwayat: _jsonAman(o.Riwayat, []),
-    versi: Number(o.Versi || 0), diubahOleh: String(o.DiubahOleh || '')
+    versi: Number(o.Versi || 0), diubahOleh: String(o.DiubahOleh || ''), induk: String(o.Induk || '')
   };
 }
 
@@ -122,20 +125,34 @@ function _orderBaris(o) {
 function _orderPublik(o, poin) {
   return {
     kode: o.kode, nomor: o.nomor, tanggal: o.tanggal, nama: o.nama, status: o.status, cara: o.cara,
-    items: o.items.map(it => ({ nama: it.nama, satuan: it.satuan, qty: it.qty, harga: it.harga, qtyAwal: it.qtyAwal, hargaAwal: it.hargaAwal })),
+    items: o.items.map(it => ({ nama: it.nama, satuan: it.satuan, qty: it.qty, siap: it.siap === undefined ? it.qty : it.siap, harga: it.harga, qtyAwal: it.qtyAwal, hargaAwal: it.hargaAwal })),
     biaya: o.biaya.map(b => ({ nama: b.nama, jumlah: b.jumlah })), total: o.total,
     disetujui: !!o.disetujui, alasan: o.alasan, poin: poin || 0,
     riwayat: o.riwayat.map(r => ({ status: r.status, waktu: r.waktu }))
   };
 }
 
-/** Pesanan sebagai data publik, lengkap dengan poin dari notanya bila sudah selesai. */
-function _ordersPublik(list) {
+/**
+ * Pesanan sebagai data publik, lengkap dengan poin dari notanya bila sudah selesai, pembagian
+ * ready / pre order, dan pesanan lanjutannya. semua = seluruh pesanan (untuk membagi stok).
+ */
+function _ordersPublik(list, semua) {
+  _tandaiSiap(semua);
   const poin = {};
   if (list.some(o => o.idPenjualan)) {
     getActivePenjualan().forEach(p => { poin[String(p.IDPenjualan).trim()] = Number(p.Poin || 0); });
   }
-  return list.map(o => _orderPublik(o, poin[o.idPenjualan]));
+  return list.map(o => {
+    const p = _orderPublik(o, poin[o.idPenjualan]);
+    const l = semua.filter(x => x.induk === o.id && x.status !== 'Dibatalkan').pop();
+    if (l) p.lanjutan = { kode: l.kode, nomor: l.nomor, status: l.status };
+    return p;
+  });
+}
+
+function _ordersPublikMember(idKontak) {
+  const semua = _semuaOrder();
+  return _ordersPublik(semua.filter(o => o.idKontak === idKontak).reverse().slice(0, 10), semua);
 }
 
 function _semuaOrder() {
@@ -151,6 +168,27 @@ function _dipesan(orders, kecualiId) {
   });
   return map;
 }
+
+/**
+ * Isi it.siap (jumlah yang tersedia) pada setiap barang pesanan yang masih berjalan; qty − siap = pre order.
+ * Stok dibagikan ke pesanan yang sudah diterima: yang Siap dulu, lalu menurut waktu pesan. Pesanan Baru
+ * dihitung dari sisanya tanpa mengunci stok.
+ */
+function _tandaiSiap(orders, stok) {
+  const terima = o => o.status === 'Diterima' || o.status === 'Siap';
+  const jalan = orders.filter(o => terima(o) || o.status === 'Baru');
+  if (!jalan.length) return orders;
+  const sisa = Object.assign({}, stok || _stokLot());
+  jalan.sort((a, b) => (b.status === 'Siap') - (a.status === 'Siap') || terima(b) - terima(a) ||
+    a.tanggal.localeCompare(b.tanggal) || a.id.localeCompare(b.id));
+  jalan.forEach(o => o.items.forEach(it => {
+    it.siap = Math.max(0, Math.min(it.qty, _bulat2(sisa[it.kode] || 0)));
+    if (terima(o)) sisa[it.kode] = _bulat2((sisa[it.kode] || 0) - it.siap);
+  }));
+  return orders;
+}
+
+function _adaPreOrder(o) { return o.items.some(it => it.siap !== undefined && it.siap < it.qty); }
 
 function _stokLot() {
   const map = {};
@@ -242,7 +280,7 @@ function _barangToko(orders) {
     if (!kode || String(b.Status) !== 'Aktif' || String(b.TampilWeb || '') === 'Tidak' || !(harga > 0)) return;
     hasil[kode] = {
       kode: kode, nama: String(b.NamaBarang), kategori: String(b.Kategori || 'Umum'), satuan: String(b.Satuan || ''),
-      harga: harga, coret: harga < normal ? normal : 0,
+      harga: harga, coret: harga < normal ? normal : 0, preOrder: String(b.PreOrder || '') !== 'Tidak',
       promoSampai: harga < normal && b.PromoSelesai ? formatDate(b.PromoSelesai) : '',
       stok: Math.max(0, _bulat2((stok[kode] || 0) - (dipesan[kode] || 0))),
       gambarUrl: gambarUrl_(b.Gambar, 500), deskripsi: String(b.Deskripsi || '')
@@ -272,9 +310,11 @@ function _satuanPecahan(s) { return /^(kg|kilo|kilogram|g|gr|gram|ons|l|lt|ltr|l
 
 /**
  * PUBLIK: pembeli mengirim keranjang.
- * data = { clientId, ulang?, nama, noHp, cara, alamat, catatan, items: [{ kode, qty, harga }], situs }
+ * data = { clientId, ulang?, nama, noHp, cara, alamat, catatan, items: [{ kode, qty, harga, po }], situs }
+ * po = jumlah pre order yang dilihat pembeli.
  * situs = kolom jebakan (tersembunyi); hanya robot yang mengisinya.
- * Harga / stok yang berbeda dari yang dilihat pembeli → { berubah: true, barang } tanpa menyimpan.
+ * Harga berbeda, pre order bertambah, atau barang tanpa pre order melebihi stok → { berubah: true, barang }
+ * tanpa menyimpan.
  */
 function buatPesanan(data) {
   const d = data || {};
@@ -294,7 +334,7 @@ function buatPesanan(data) {
   for (let i = 0; i < d.items.length; i++) {
     const it = d.items[i] || {}, kode = String(it.kode || '').trim(), qty = Number(it.qty);
     if (!kode || minta[kode] || !(qty > 0) || qty > 100000) return tolak('Isi keranjang tidak valid. Muat ulang halaman ini.');
-    minta[kode] = { qty: _bulat2(qty), harga: Number(it.harga) };
+    minta[kode] = { qty: _bulat2(qty), harga: Number(it.harga), po: Number(it.po) || 0 };
   }
 
   return _denganLock(() => {
@@ -326,7 +366,8 @@ function buatPesanan(data) {
     const items = Object.keys(minta).map(kode => {
       const b = barang[kode], m = minta[kode];
       if (!b) { berubah.push({ kode: kode, hilang: true }); return null; }
-      if (m.qty > b.stok || m.harga !== b.harga) berubah.push({ kode: kode, harga: b.harga, coret: b.coret, stok: b.stok });
+      const po = _bulat2(Math.max(0, m.qty - b.stok));
+      if (m.harga !== b.harga || po > (b.preOrder ? m.po : 0)) berubah.push({ kode: kode, harga: b.harga, coret: b.coret, stok: b.stok, preOrder: b.preOrder });
       return { kode: kode, nama: b.nama, satuan: b.satuan, qty: m.qty, harga: b.harga, qtyAwal: m.qty, hargaAwal: b.harga };
     });
     if (berubah.length) {
@@ -365,8 +406,8 @@ function getPesanan(kode) {
   const tolak = { success: false, message: 'Pesanan tidak ditemukan' };
   if (!_KODE_RE.test(String(kode || ''))) return tolak;
   return _readOnly(() => {
-    const o = _semuaOrder().find(x => x.kode === String(kode));
-    return o ? { success: true, pesanan: _ordersPublik([o])[0] } : tolak;
+    const semua = _semuaOrder(), o = semua.find(x => x.kode === String(kode));
+    return o ? { success: true, pesanan: _ordersPublik([o], semua)[0] } : tolak;
   });
 }
 
@@ -407,7 +448,7 @@ function getOrders(token) {
     const kontak = {};
     getAllData(SHEETS.KONTAK).forEach(c => { kontak[String(c.IDKontak)] = String(c.Nama); });
     let lama = 0;
-    const data = _semuaOrder().reverse().filter(o => {
+    const data = _tandaiSiap(_semuaOrder()).reverse().filter(o => {
       if (o.status !== 'Selesai' && o.status !== 'Dibatalkan') return true;
       return ++lama <= 200;
     });
@@ -425,12 +466,13 @@ function getOrderBaru(token) {
     if (s) return JSON.parse(s);
   } catch (e) { console.error('Cache order baru:', e); }
   const semua = _semuaOrder(), baru = semua.filter(o => o.status === 'Baru');
-  const proses = semua.filter(o => o.status === 'Diterima' || o.status === 'Siap');
+  const proses = _tandaiSiap(semua).filter(o => o.status === 'Diterima' || o.status === 'Siap');
   const hasil = {
     success: true, jumlah: baru.length, terakhir: baru.length ? baru[baru.length - 1].id : '',
-    proses: proses.length, disetujui: proses.filter(o => o.disetujui).length  // berubah → daftar di layar disegarkan
+    proses: proses.length, disetujui: proses.filter(o => o.disetujui).length,  // berubah → daftar di layar disegarkan
+    buka: proses.map(o => o.id), pre: proses.filter(_adaPreOrder).map(o => o.id)  // untuk memberi tahu stok sudah datang
   };
-  try { CacheService.getScriptCache().put(_KUNCI_ORDER_BARU, JSON.stringify(hasil), 300); } catch (e) { /* dibaca ulang nanti */ }
+  try { CacheService.getScriptCache().put(_KUNCI_ORDER_BARU, JSON.stringify(hasil), 60); } catch (e) { /* dibaca ulang nanti */ }
   return hasil;
 }
 
@@ -486,7 +528,8 @@ function simpanOrder(token, data) {
     }
     if (!d.paksa) {
       const stok = _stokLot(), dipesan = _dipesan(c.semua, o.id);
-      const kurang = items.filter(it => it.qty > _bulat2((stok[it.kode] || 0) - (dipesan[it.kode] || 0)))
+      // Barang yang boleh pre order tidak perlu diperingatkan: kelebihannya tercatat sebagai pre order
+      const kurang = items.filter(it => String(barang[it.kode].PreOrder || '') === 'Tidak' && it.qty > _bulat2((stok[it.kode] || 0) - (dipesan[it.kode] || 0)))
         .map(it => it.nama + ' (tersedia ' + Math.max(0, _bulat2((stok[it.kode] || 0) - (dipesan[it.kode] || 0))) + ', dipesan ' + it.qty + ')');
       if (kurang.length) return Object.assign(tolak('Stok kurang: ' + kurang.join('; ')), { kurang: true });
     }
@@ -538,6 +581,10 @@ function ubahStatusOrder(token, data) {
     if (!c) return { success: false, message: 'Pesanan tidak ditemukan' };
     if (c.order.versi !== Number(d.versi)) return { success: false, message: _PESAN_BENTROK, bentrok: true };
     if (aksi.dari.indexOf(c.order.status) === -1) return { success: false, message: 'Pesanan ini sudah ' + c.order.status.toLowerCase() };
+    if (d.aksi === 'siap') {
+      _tandaiSiap(c.semua);
+      if (!c.order.items.some(it => it.siap > 0)) return { success: false, message: 'Semua barang pesanan ini masih pre order (stok belum ada).' };
+    }
     const isi = d.aksi === 'batal' ? { Alasan: alasan } : d.aksi === 'setuju' ? { DisetujuiPada: new Date() } : {};
     c.tulis(isi, auth.user.username, aksi.ke);
     logActivity(auth.user.username, 'ORDER_' + String(d.aksi).toUpperCase(), c.order.id + (alasan ? ' — ' + alasan : ''));
@@ -549,9 +596,10 @@ function ubahStatusOrder(token, data) {
 
 /**
  * Dipanggil addPenjualan (di dalam lock, sebelum menulis). Return { error } atau { selesai(header, detail) }
- * yang menandai pesanan Selesai dengan rincian sesuai notanya.
+ * yang menandai pesanan Selesai dengan rincian sesuai notanya. sisaPre = kode barang yang sisanya (pesanan −
+ * terjual) masih pre order: dibuatkan pesanan lanjutan.
  */
-function _orderUntukJual(idOrder) {
+function _orderUntukJual(idOrder, sisaPre) {
   const c = _cariOrder(o => o.id === String(idOrder));
   if (!c) return { error: 'Pesanan tidak ditemukan' };
   const o = c.order;
@@ -570,6 +618,14 @@ function _orderUntukJual(idOrder) {
       const biaya = _jumlahBiaya(o.biaya) === header.BiayaLain ? o.biaya.slice()
         : header.BiayaLain ? [{ nama: 'Biaya lain', jumlah: header.BiayaLain }] : [];
       if (header.Diskon) biaya.push({ nama: header.PoinDipakai ? 'Diskon dan potongan poin' : 'Diskon', jumlah: -header.Diskon });
+      const terjual = {};
+      items.forEach(it => { terjual[it.kode] = _bulat2((terjual[it.kode] || 0) + Number(it.qty)); });
+      const pre = (Array.isArray(sisaPre) ? sisaPre : []).map(String);
+      const sisa = o.items.filter(it => pre.indexOf(it.kode) !== -1)
+        .map(it => Object.assign({}, it, { qty: _bulat2(it.qty - (terjual[it.kode] || 0)) }))
+        .filter(it => it.qty > 0)
+        .map(it => ({ kode: it.kode, nama: it.nama, satuan: it.satuan, qty: it.qty, harga: it.harga, qtyAwal: it.qty, hargaAwal: it.hargaAwal }));
+      if (sisa.length) _buatLanjutan(o, sisa, c.semua, username);
       c.tulis({
         Items: JSON.stringify(items), Biaya: JSON.stringify(biaya), Total: header.Total, IDPenjualan: header.IDPenjualan
       }, username, 'Selesai');
@@ -577,14 +633,50 @@ function _orderUntukJual(idOrder) {
   };
 }
 
-/** Nota dihapus → pesanannya kembali ke Siap supaya bisa diselesaikan lagi. */
+/**
+ * Sisa pre order menjadi pesanan baru berstatus Diterima. Waktu pesannya sama dengan induk, sehingga
+ * didahulukan saat stok datang. Ongkir pengantaran kedua diisi toko di pesanan ini.
+ */
+function _buatLanjutan(induk, items, semua, username) {
+  const sheet = getSheet(SHEETS.ORDERS);
+  _pastikanKolom(sheet, ORDER_HEADERS);
+  const dasar = induk.id.replace(/~\d+$/, '');
+  let n = 2;
+  while (semua.some(o => o.id === dasar + '~' + n)) n++;
+  const now = new Date();
+  const baris = {
+    IDOrder: dasar + '~' + n, Kode: _kodeMemberBaru(), Tanggal: new Date(induk.tanggal.replace(' ', 'T') + '+08:00'),
+    Nama: _teksSel(induk.nama), NoHP: _teksSel(induk.noHp), IDKontak: induk.idKontak, Cara: induk.cara,
+    Alamat: _teksSel(induk.alamat), Catatan: _teksSel(induk.catatan), Items: JSON.stringify(items), Biaya: '[]',
+    Total: _jumlahItem(items), Status: 'Diterima', DisetujuiPada: induk.disetujui ? now : '', Induk: induk.id,
+    Riwayat: JSON.stringify([{ status: 'Diterima', waktu: formatDateTime(now), oleh: username }]), Versi: 1, DiubahOleh: username, DiubahPada: now
+  };
+  const h = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  _appendRows(sheet, [h.map(k => baris[k] === undefined ? '' : baris[k])]);
+  logActivity(username, 'ORDER_LANJUTAN', baris.IDOrder + ' dari ' + induk.id);
+}
+
+/**
+ * Nota dihapus → pesanannya kembali ke Siap supaya bisa diselesaikan lagi. Pesanan lanjutan yang masih
+ * berjalan digabung kembali; yang sudah selesai dibiarkan.
+ */
 function _orderNotaDihapus(idPenjualan, username) {
   const c = _cariOrder(o => o.idPenjualan === idPenjualan && o.status === 'Selesai');
   if (!c) return;
   const biaya = c.order.biaya.filter(b => b.jumlah > 0);  // diskon / poin diisi lagi saat diselesaikan ulang
+  const items = c.order.items.map(it => Object.assign({}, it));
+  const terbuka = c.semua.filter(o => o.induk === c.order.id && (o.status === 'Diterima' || o.status === 'Siap'));
+  terbuka.forEach(l => l.items.forEach(it => {
+    const ada = items.find(x => x.kode === it.kode);
+    if (ada) ada.qty = _bulat2(ada.qty + it.qty); else items.push(it);
+  }));
   c.tulis({
-    IDPenjualan: '', Biaya: JSON.stringify(biaya), Total: _jumlahItem(c.order.items) + _jumlahBiaya(biaya)
+    IDPenjualan: '', Items: JSON.stringify(items), Biaya: JSON.stringify(biaya), Total: _jumlahItem(items) + _jumlahBiaya(biaya)
   }, username, 'Siap');
+  terbuka.forEach(l => {
+    const x = _cariOrder(o => o.id === l.id);
+    x.tulis({ Alasan: 'Digabung kembali ke pesanan ' + c.order.nomor + ' (nota dihapus)' }, username, 'Dibatalkan');
+  });
 }
 
 /** Pindahkan pesanan ke kontak lain (gabung kontak). */

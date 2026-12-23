@@ -362,7 +362,7 @@ function getMember(kode) {
       hadiah: _semuaHadiah().filter(h => h.status === 'Aktif').map(h => ({
         nama: h.nama, poin: h.poin, ada: h.stok > 0, spesifikasi: h.spesifikasi, keterangan: h.keterangan, gambarUrl: h.gambarUrl
       })),
-      pesanan: _ordersPublik(_semuaOrder().filter(o => o.idKontak === String(c.IDKontak)).reverse().slice(0, 10)),
+      pesanan: _ordersPublikMember(String(c.IDKontak)),
       tokoBuka: _kartuToko(s).buka
     }, _promoPublik(s));
   });
