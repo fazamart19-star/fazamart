@@ -631,7 +631,7 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
 
 .item-row {
   display: grid;
-  grid-template-columns: 2fr 0.8fr 1fr 1fr auto;
+  grid-template-columns: 2fr 1.1fr 1fr 1fr auto;
   gap: 8px;
   align-items: end;
   padding: 10px;
@@ -643,6 +643,8 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
 .item-row .field { margin-bottom: 0; }
 .item-row .field label { font-size: 10.5px; }
 .item-row input, .item-row select { padding: 7px 10px; font-size: 13px; }
+.qty-satuan { display: flex; gap: 5px; } .qty-satuan input { flex: 1 1 56px; min-width: 0; } .qty-satuan span { display: flex; flex: 0 1 auto; min-width: 0; } .qty-satuan span:empty { display: none; } .item-row .qty-satuan select { max-width: 108px; padding: 7px 4px 7px 8px; background-image: none; }
+.item-row .item-ket { grid-column: 1 / -1; color: var(--text-muted); font-size: 12px; }
 
 /* Pilih barang: ketik untuk mencari (satu dropdown dipakai ulang per baris) */
 .bp-wrap { position: relative; }
@@ -1913,13 +1915,22 @@ button.mb-hd:disabled .mb-gbr, .mb-hd.mati .mb-gbr { opacity: .5; filter: graysc
 #barangBody tr[hidden] { display: none; } #barangBody td.num { white-space: nowrap; }
 input.salah, .field input.salah { border-color: var(--danger); box-shadow: 0 0 0 3px var(--danger-bg); }
 .field input[readonly] { background: var(--surface-2); color: var(--text-muted); }
-.bv-baris { display: grid; grid-template-columns: minmax(0, 1fr) 92px 68px 36px; gap: 6px; padding: 10px 0; border-top: 1px solid var(--border); }
-.bv-baris .bv-nama { grid-column: 1 / 4; } .bv-baris .btn-icon { align-self: center; }
+.bv-baris { display: grid; grid-template-columns: minmax(0, 1fr) 92px 68px; gap: 6px; padding: 10px 0; border-top: 1px solid var(--border); }
+.bv-baris .bv-nama { grid-column: 1 / -1; } .bv-baris.mati .bv-nama span { color: var(--text-muted); text-decoration: line-through; }
+.field .bv-baris label.bv-nama { display: flex; gap: 9px; align-items: center; margin: 0; font-size: 14px; font-weight: 600; color: var(--text); text-transform: none; letter-spacing: 0; cursor: pointer; } .field .bv-baris .bv-nama input { width: 18px; height: 18px; flex: none; padding: 0; accent-color: var(--brand); }
+.bv-judul { margin: 14px 0 6px; font-size: 13px; } .bv-judul span { display: block; color: var(--text-muted); font-size: 12px; }
 .field .bv-baris input { padding: 8px 10px; font-size: 13px; min-width: 0; } .field .bv-baris .bv-kode { font-family: var(--font-mono, monospace); font-size: 12px; }
-.bv-baris + .btn-sm { margin-top: 6px; }
+.vj { padding: 10px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+.vj-atas { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; } .vj-atas .bp-wrap { flex: 1; } .field .vj-atas input { font-weight: 600; }
+.vj-isi { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; } .vj-isi .bp-wrap { flex: 1; min-width: 150px; } .vj-chips { display: contents; }
+.vj-chip { display: inline-flex; align-items: center; gap: 2px; padding: 4px 4px 4px 12px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border-strong); font-size: 13px; font-weight: 600; }
+.vj-chip button { width: 26px; height: 26px; border: 0; background: none; color: var(--text-muted); font-size: 16px; line-height: 1; border-radius: 50%; cursor: pointer; } .vj-chip button:hover { background: var(--danger-bg); color: var(--danger); }
+.bk-baris { display: grid; grid-template-columns: minmax(0, 1fr) 70px 110px 36px; gap: 6px; align-items: center; margin-bottom: 8px; } .bk-baris small { grid-column: 1 / -1; color: var(--text-muted); font-size: 12px; } .field .bk-baris input { padding: 8px 10px; font-size: 13px; min-width: 0; }
+.pr-jenis { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 4px; } .pr-jenis > span { display: flex; gap: 4px; align-items: center; flex: 1 1 130px; } .pr-jenis .bp-wrap { flex: 1; }
+.pr-nilai { display: flex; gap: 6px; } .pr-nilai .bp-wrap { flex: 1; min-width: 0; }
 .pr-judul { display: block; font-size: 12px; font-weight: 700; margin: 6px 0; }
 .pr-baris { display: flex; align-items: center; gap: 10px; padding: 6px 0; } .pr-baris .pr-isi { flex: 1; min-width: 0; }
-.pr-baris input { width: 100%; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 10px; font: inherit; font-size: 13px; background: #fff; color: inherit; }
+.pr-baris input, .pr-jenis input { width: 100%; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 10px; font: inherit; font-size: 13px; background: #fff; color: inherit; }
 .pr-baris small, .pr-opsi small { display: block; color: var(--text-muted); font-size: 11.5px; overflow-wrap: anywhere; }
 .pr-daftar { max-height: 260px; overflow-y: auto; }
 .pr-opsi { display: flex; gap: 10px; align-items: flex-start; padding: 9px 4px; border-top: 1px solid var(--border); cursor: pointer; font-size: 14px; } .pr-opsi input { margin-top: 3px; width: 17px; height: 17px; accent-color: var(--brand); }

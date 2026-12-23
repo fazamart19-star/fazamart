@@ -4,7 +4,7 @@
 // Produk + Varian hanya penanda kelompok, NamaBarang selalu nama lengkapnya.
 const brgTerbuka = new Set();  // kunci produk yang sedang dibuka di tabel
 let _brgGrup = [];             // kunci produk per grup yang sedang dirender
-let _bf = null;                // form barang: { edit, produk, kodeManual, bervarian, varian: [] }
+let _bf = null;                // form barang: { edit, produk, kodeManual, bervarian, jenis: [{ nama, nilai }], varian: [], kemasan: [] }
 let _pr = null;                // jendela Kelompokkan / Edit produk
 
 const _rapi = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -43,14 +43,23 @@ function _awalanKategori(kategori) {
   return kata.length ? _singkat(kata[0], 3) : '';
 }
 
+/** Varian baru mengikuti awalan kode saudaranya: MNYK-MIK-1L-P, MNYK-MIK-BNTL → MNYK-MIK. '' = tidak ada pola. */
+function _awalanProduk(produk) {
+  const kode = anggotaProduk(produk).map(b => String(b.KodeBarang).toUpperCase().split('-'));
+  if (kode.length < 2) return '';
+  let n = 0;
+  while (kode.every(k => k.length > n + 1 && k[n] === kode[0][n])) n++;
+  return n >= 2 ? kode[0].slice(0, n).join('-') : '';
+}
+
 /** Kode dari kategori + nama + ukuran + varian. dipakai = kode lain di form yang sama. */
 function buatKodeBarang(kategori, nama, varian, dipakai) {
   const n = _uraiNama(nama), v = _uraiNama(varian), kat = _uraiNama(kategori).kata;
   const inti = n.kata.filter(k => kat.indexOf(k) === -1);
   const kata = (inti.length ? inti : n.kata).slice(0, 3), intiVarian = v.kata.filter(k => kat.indexOf(k) === -1 && n.kata.indexOf(k) === -1);
   if (!kata.length && !n.ukuran.length) return '';
-  const dasar = [_awalanKategori(kategori)].concat(kata.map(k => _singkat(k, 4)), n.ukuran.slice(0, 1),
-    (intiVarian.length ? intiVarian : v.kata).slice(0, 3).map(k => _singkat(k, 4)), v.ukuran.slice(0, 1)).filter(Boolean).join('-').slice(0, 36).replace(/-$/, '');
+  const depan = (varian && _awalanProduk(nama)) || [_awalanKategori(kategori)].concat(kata.map(k => _singkat(k, 4)), n.ukuran.slice(0, 1)).filter(Boolean).join('-');
+  const dasar = [depan].concat(v.ukuran.slice(0, 1), (intiVarian.length ? intiVarian : v.kata).slice(0, 3).map(k => _singkat(k, 4))).filter(Boolean).join('-').slice(0, 36).replace(/-$/, '');
   const ada = new Set(state.barangCache.map(b => String(b.KodeBarang).toUpperCase()).concat((dipakai || []).map(k => String(k).toUpperCase())));
   let kode = dasar;
   for (let i = 2; ada.has(kode); i++) kode = dasar + '-' + i;
@@ -109,11 +118,11 @@ function _barisBarang(b, atribut, anak) {
   return `
     <tr${atribut || ''}>
       <td class="font-mono text-xs">${escapeHtml(b.KodeBarang)}</td>
-      <td class="fw-600"><div class="item-cell">${productThumb(b.KodeBarang, b.NamaBarang, b.GambarUrl)}<span>${escapeHtml(anak ? b.Varian : b.NamaBarang)}</span></div></td>
+      <td class="fw-600"><div class="item-cell">${productThumb(b.KodeBarang, b.NamaBarang, b.GambarUrl)}<span>${escapeHtml(anak ? teksVarian(b) : b.NamaBarang)}</span></div></td>
       <td>${escapeHtml(b.Kategori)}</td>
       <td>${escapeHtml(b.Satuan)}</td>
       <td class="num">${fmtRp(b.HargaJual)}${_promoBarang(b) ? `<div class="text-xs text-muted">promo ${fmtRp(b.HargaPromo)}</div>` : ''}</td>
-      <td class="num">${_badgeStok(b.StokSekarang, b.StokMinimum)}${b.Dipesan ? `<div class="text-xs text-muted">dipesan ${fmtNum(b.Dipesan)}</div>` : ''}${b.Dipesan > b.StokSekarang ? `<div class="text-xs or-awas">kurang ${fmtNum(b.Dipesan - Math.max(0, b.StokSekarang))}</div>` : ''}</td>
+      <td class="num">${_badgeStok(b.StokSekarang, b.StokMinimum)}${teksBesar(b, b.StokSekarang) ? `<div class="text-xs text-muted">${escapeHtml(teksBesar(b, b.StokSekarang))}</div>` : ''}${b.Dipesan ? `<div class="text-xs text-muted">dipesan ${fmtNum(b.Dipesan)}</div>` : ''}${b.Dipesan > b.StokSekarang ? `<div class="text-xs or-awas">kurang ${fmtNum(b.Dipesan - Math.max(0, b.StokSekarang))}</div>` : ''}</td>
       <td class="num text-muted">${fmtNum(b.StokMinimum)}</td>
       <td><span class="badge ${b.Status === 'Aktif' ? 'success' : 'neutral'}">${escapeHtml(b.Status)}</span></td>
       <td><div class="row-actions"><button class="btn-sm btn-secondary" onclick='showHargaModal(${jsArg(b.KodeBarang)})'>Ubah harga</button>
@@ -167,6 +176,7 @@ function renderBarangTable(data, cari) {
     else if (grup[k]) grup[k].push(b);
     else { grup[k] = [b]; urut.push(k); }
   });
+  Object.keys(grup).forEach(k => grup[k].sort(urutVarian));
   _brgGrup = [];
   $('barangBody').innerHTML = `<div class="card"><div class="table-wrap"><table class="table">
     <thead><tr>
@@ -177,22 +187,227 @@ function renderBarangTable(data, cari) {
   </table></div></div>`;
 }
 
+// ----- Jenis varian: Ukuran, Kemasan, Warna, … -----
+// Barang.Atribut = [["Ukuran","1 L"],["Kemasan","Pouch"]]; [] = varian teks biasa. Daftar saran tidak
+// disimpan terpisah: jenis dan isi yang pernah dipakai diambil dari barang yang ada.
+const JENIS_BAWAAN = ['Ukuran', 'Kemasan', 'Rasa', 'Aroma', 'Warna'];
+const KEMASAN_BAWAAN = ['Pouch', 'Botol', 'Bantal', 'Jeriken', 'Sachet', 'Kaleng', 'Kotak', 'Cup', 'Galon'];
+const SATUAN_BESAR = ['Dus', 'Karton', 'Renteng', 'Pak', 'Lusin', 'Bal'];
+const MAKS_JENIS = 3, MAKS_VARIAN = 60, MAKS_KEMASAN = 3;
+const _polaUkuran = f => new RegExp('(\\d+(?:[.,]\\d+)?)\\s*(kilogram|kilo|kg|gram|gr|g|mililiter|ml|liter|ltr|lt|l)\\b', f);
+const _unitUkuran = s => { const u = s.toLowerCase(); return u[0] === 'k' ? 'kg' : u[0] === 'g' ? 'g' : u[0] === 'm' ? 'ml' : 'L'; };
+
+/** Kunci pembanding: "1 LITER", "1L", dan "1 l" sama. Padanan _kunciNilai di Code.gs; ubah keduanya. */
+function kunciNilai(t) {
+  return _rapi(t).toLowerCase().replace(_polaUkuran('g'), (m, a, s) => a.replace(',', '.') + _unitUkuran(s).toLowerCase());
+}
+/** Ejaan untuk isi yang belum pernah dipakai: "1liter" → "1 L", "merah" → "Merah". */
+function _rapiNilai(t) {
+  const s = _rapi(t), m = s.match(new RegExp('^' + _polaUkuran('').source + '$', 'i'));
+  if (m) return m[1].replace('.', ',') + ' ' + _unitUkuran(m[2]);
+  return s && s === s.toLowerCase() ? s[0].toUpperCase() + s.slice(1) : s;
+}
+function _unik(list) {
+  const ada = {};
+  return list.map(_rapi).filter(x => { const k = kunciNilai(x); if (!k || ada[k]) return false; ada[k] = true; return true; });
+}
+const daftarJenis = () => _unik(JENIS_BAWAAN.concat(...state.barangCache.map(b => (b.Atribut || []).map(x => x[0])))).filter(j => j.toLowerCase() !== 'varian');
+/** Isi yang pernah dipakai untuk satu jenis; milik produk yang sedang dibuka didahulukan. */
+function daftarNilai(jenis, produk) {
+  const j = kunciNama(jenis), ambil = l => l.sort(urutVarian).reduce((h, b) => h.concat((b.Atribut || []).filter(x => kunciNama(x[0]) === j).map(x => x[1])), []);
+  return _unik(ambil(produk ? anggotaProduk(produk) : []).concat(ambil(state.barangCache.slice()), j === 'kemasan' ? KEMASAN_BAWAAN : []));
+}
+const daftarSatuanBesar = () => _unik([].concat(...state.barangCache.map(b => (b.Kemasan || []).map(k => k.nama)), SATUAN_BESAR));
+const _samakan = (daftar, t) => daftar.find(x => kunciNilai(x) === kunciNilai(t));
+const nilaiKanonik = (jenis, t) => _samakan(daftarNilai(jenis), t) || _rapiNilai(t);
+
+const teksVarian = b => b.Atribut && b.Atribut.length ? b.Atribut.map(x => x[1]).join(' · ') : b.Varian;
+/** Nama jenis yang dipakai semua anggota; [] bila masih teks biasa atau belum seragam. */
+function jenisProduk(anggota) {
+  const k = b => (b.Atribut || []).map(x => kunciNama(x[0])).join('|');
+  return anggota.length && k(anggota[0]) && anggota.every(b => k(b) === k(anggota[0])) ? anggota[0].Atribut.map(x => x[0]) : [];
+}
+function _banding(a, b) {
+  const n = t => { const m = String(t).match(new RegExp('^' + _polaUkuran('').source, 'i')); return m ? Number(m[1].replace(',', '.')) * (/^(kg|L)$/.test(_unitUkuran(m[2])) ? 1000 : 1) : null; };
+  const x = n(a), y = n(b);
+  return x !== null && y !== null && x !== y ? x - y : String(a).localeCompare(String(b), 'id', { numeric: true, sensitivity: 'base' });
+}
+/** Urut per jenis: ukuran kecil dulu, lalu kemasan. */
+function urutVarian(a, b) {
+  const p = a.Atribut || [], q = b.Atribut || [];
+  for (let i = 0; i < Math.min(p.length, q.length); i++) { const c = _banding(p[i][1], q[i][1]); if (c) return c; }
+  return _banding(a.Varian || a.NamaBarang, b.Varian || b.NamaBarang);
+}
+/** Pilihan "berlaku untuk": varian b saja, semua 1 L, …, semua varian. b kosong = dibuka dari baris produk. */
+function cakupanVarian(anggota, b) {
+  const h = b ? [{ label: 'Varian ini saja (' + teksVarian(b) + ')', kode: [b.KodeBarang] }] : [], jenis = jenisProduk(anggota);
+  if (jenis.length > 1) jenis.forEach((j, n) => _unik((b ? [b] : anggota.slice().sort(urutVarian)).map(x => x.Atribut[n][1])).forEach(v => {
+    const k = anggota.filter(x => kunciNilai(x.Atribut[n][1]) === kunciNilai(v));
+    if (k.length < anggota.length && (!b || k.length > 1)) h.push({ label: 'Semua ' + v + ' (' + k.length + ' varian)', kode: k.map(x => x.KodeBarang) });
+  }));
+  if (anggota.length > 1) h.push({ label: 'Semua ' + anggota.length + ' varian', kode: anggota.map(x => x.KodeBarang) });
+  return h;
+}
+
+/** Tebak jenis dari nama lama: ["1 LITER POUCH", "2L"] → ["Ukuran", "Kemasan"]. */
+function _ambilKemasan(kata) {
+  const kenal = daftarNilai('Kemasan'), alias = { jerigen: 'Jeriken', dirigen: 'Jeriken', saset: 'Sachet' };
+  const i = kata.findIndex(k => alias[k.toLowerCase()] || _samakan(kenal, k));
+  if (i === -1) return '';
+  const k = kata.splice(i, 1)[0];
+  return alias[k.toLowerCase()] || _samakan(kenal, k);
+}
+function _uraiVarian(teks) {
+  const m = _rapi(teks).match(_polaUkuran('i'));
+  const kata = _rapi(m ? teks.replace(_polaUkuran('i'), ' ') : teks).split(' ').filter(Boolean);
+  const kemasan = _ambilKemasan(kata);
+  return { ukuran: m ? nilaiKanonik('Ukuran', m[0]) : '', kemasan: kemasan, sisa: kata.join(' ') };
+}
+function tebakJenis(daftarTeks) {
+  const u = daftarTeks.map(_uraiVarian);
+  if (!u.some(x => x.ukuran || x.kemasan)) return ['Varian'];
+  return [u.some(x => x.ukuran) && 'Ukuran', u.some(x => x.kemasan) && 'Kemasan', u.some(x => x.sisa) && 'Varian'].filter(Boolean);
+}
+/** Bagi teks varian lama ke jenis yang dipilih; sisa yang tidak dikenali tidak dibuang. */
+function pecahVarian(teks, jenis) {
+  const iU = jenis.findIndex(j => kunciNama(j) === 'ukuran'), iK = jenis.findIndex(j => kunciNama(j) === 'kemasan');
+  if (iU === -1 && iK === -1) return jenis.map((j, n) => n ? '' : _rapi(teks));
+  const u = _uraiVarian(teks), lain = [], hasil = jenis.map(() => '');
+  if (iU !== -1) hasil[iU] = u.ukuran; else if (u.ukuran) lain.push(u.ukuran);
+  if (iK !== -1) hasil[iK] = u.kemasan; else if (u.kemasan) lain.push(u.kemasan);
+  if (u.sisa) lain.push(u.sisa);
+  const t = jenis.findIndex((j, n) => n !== iU && n !== iK), ke = t === -1 ? jenis.length - 1 : t;
+  if (lain.length) hasil[ke] = _rapi(hasil[ke] + ' ' + lain.join(' '));
+  return hasil;
+}
+
+// ----- Kolom ketik-dan-pilih: saran dari yang pernah dipakai, atau tambah baru -----
+// data-saran = jenis | satuan | nilai (dengan data-jenis); data-chip = isi masuk sebagai kepingan (form tambah).
+const _cb = { inp: null, items: [], active: -1, diam: false };
+
+function cbHtml(id, nilai, saran, o) {
+  const p = o || {};
+  return `<div class="bp-wrap"><input type="text" id="${id}" value="${escapeHtml(nilai || '')}" data-saran="${saran}" data-jenis="${escapeHtml(p.jenis || '')}" ${p.chip === undefined ? '' : `data-chip="${p.chip}" onpaste="_bfTempel(event, ${p.chip})"`}
+    placeholder="${escapeHtml(p.ph || '')}" aria-label="${escapeHtml(p.label || p.ph || '')}" ${p.kunci ? 'readonly' : ''} autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cbList"
+    onfocus="this.select(); cbBuka(this, true)" onclick="cbBuka(this, true)" oninput="this.classList.remove('salah'); cbBuka(this); ${p.ubah || ''}" onkeydown="cbKey(event)" onblur="cbBlur(this)"></div>`;
+}
+
+function _cbEl() {
+  let el = $('cbList');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'cbList'; el.className = 'bp-list'; el.hidden = true;
+    el.setAttribute('role', 'listbox');
+    el.addEventListener('mousedown', e => e.preventDefault());
+  }
+  return el;
+}
+
+function _cbDaftar(inp) {
+  const d = inp.dataset;
+  if (d.saran === 'jenis') return daftarJenis();
+  if (d.saran === 'satuan') return daftarSatuanBesar();
+  const pakai = d.chip === undefined ? [] : _bf.jenis[d.chip].nilai;
+  return daftarNilai(d.jenis, d.chip === undefined ? ($('pr_nama') || {}).value : _bf.produk).filter(x => !_samakan(pakai, x));
+}
+
+function cbBuka(inp, semua) {
+  if (_cb.diam || inp.readOnly) return;
+  const el = _cbEl(), ketik = _rapi(inp.value), q = semua ? '' : kunciNilai(ketik), daftar = _cbDaftar(inp);
+  if (semua && _cb.inp === inp && !el.hidden) return;
+  const cocok = daftar.filter(x => kunciNilai(x).indexOf(q) !== -1).slice(0, 40).map(x => ({ nilai: x }));
+  if (q && !_samakan(daftar, ketik)) cocok.push({ nilai: inp.dataset.saran === 'nilai' ? _rapiNilai(ketik) : ketik[0].toUpperCase() + ketik.slice(1), baru: true });
+  _cb.inp = inp; _cb.items = cocok;
+  _cb.active = !q ? -1 : cocok.findIndex(x => x.baru || kunciNilai(x.nilai).indexOf(q) === 0);
+  if (!cocok.length) { cbTutup(); return; }
+  inp.parentNode.appendChild(el);
+  el.innerHTML = cocok.map((x, i) => `<div class="bp-opt${i === _cb.active ? ' active' : ''}" role="option" aria-selected="${i === _cb.active}" onclick="cbPilih(${i})"><span class="bp-nama">${x.baru ? 'Tambah "' + escapeHtml(x.nilai) + '"' : escapeHtml(x.nilai)}</span></div>`).join('');
+  el.hidden = false;
+  inp.setAttribute('aria-expanded', 'true');
+}
+
+function cbTutup() {
+  const el = $('cbList');
+  if (el) el.hidden = true;
+  if (_cb.inp) _cb.inp.setAttribute('aria-expanded', 'false');
+  _cb.inp = null; _cb.active = -1;
+}
+
+function _cbIsi(inp, nilai) {
+  inp.value = nilai;
+  _cb.diam = true;
+  try { inp.dispatchEvent(new Event('input', { bubbles: true })); } finally { _cb.diam = false; }
+}
+
+function cbPilih(i) {
+  const inp = _cb.inp, x = _cb.items[i];
+  if (!inp || !x) return;
+  cbTutup();
+  if (inp.dataset.chip !== undefined) { _bfChip(Number(inp.dataset.chip), [x.nilai], true); return; }
+  _cbIsi(inp, x.nilai);
+  if (inp.dataset.lanjut) focusSel(inp.dataset.lanjut);
+}
+
+function cbKey(e) {
+  const inp = e.target, buka = _cb.inp === inp && !_cbEl().hidden, chip = inp.dataset.chip;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!buka) { cbBuka(inp, true); return; }
+    const n = _cb.items.length;
+    _cb.active = e.key === 'ArrowDown' ? (_cb.active + 1) % n : (_cb.active <= 0 ? n : _cb.active) - 1;
+    _cbEl().querySelectorAll('.bp-opt').forEach((o, k) => { o.classList.toggle('active', k === _cb.active); o.setAttribute('aria-selected', String(k === _cb.active)); if (k === _cb.active) o.scrollIntoView({ block: 'nearest' }); });
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    if (buka && _cb.active >= 0) cbPilih(_cb.active);
+    else if (chip !== undefined && inp.value.trim()) _bfChip(Number(chip), [inp.value], true);
+    else cbTutup();
+  } else if (e.key === 'Escape') {
+    if (buka) { e.preventDefault(); e.stopPropagation(); cbTutup(); }
+  } else if (chip !== undefined && (e.key === ',' || e.key === ';')) {
+    if (/\d$/.test(inp.value) && e.key === ',') return;  // "1,5 L"
+    e.preventDefault();
+    if (inp.value.trim()) _bfChip(Number(chip), [inp.value], true);
+  } else if (chip !== undefined && e.key === 'Backspace' && !inp.value) {
+    _bfChipHapus(Number(chip), _bf.jenis[chip].nilai.length - 1);
+  }
+}
+
+function cbBlur(inp) {
+  setTimeout(() => {
+    if (document.activeElement === inp || !inp.isConnected) return;
+    if (_cb.inp === inp) cbTutup();
+    if (!inp.value.trim() || inp.readOnly) return;
+    if (inp.dataset.chip !== undefined) { _bfChip(Number(inp.dataset.chip), [inp.value]); return; }
+    const d = inp.dataset, rapi = d.saran === 'nilai' ? nilaiKanonik(d.jenis, inp.value) : _samakan(_cbDaftar(inp), inp.value) || _rapiNilai(inp.value);
+    if (rapi !== inp.value) _cbIsi(inp, rapi);
+  }, 0);
+}
+
 // ----- Form tambah & edit barang -----
 // showAddBarangModal()            = barang baru (bisa bervarian)
 // showAddBarangModal(barang)      = edit satu barang / satu varian
 // showAddBarangModal(null, produk) = tambah varian ke produk yang sudah ada
 async function showAddBarangModal(barang, produk) {
   if (!barang) await ensureBarangCache();
-  const contoh = produk ? anggotaProduk(produk)[0] : null;
+  const teman = produk ? anggotaProduk(produk) : barang && barang.Varian ? anggotaProduk(barang.Produk) : [];
+  const contoh = produk ? teman[0] : null, jenis = jenisProduk(teman);
   const b = barang || contoh, isEdit = !!barang, anak = isEdit && !!(barang.Produk && barang.Varian);
-  _bf = { edit: isEdit ? barang.KodeBarang : null, produk: produk || '', anak: anak, kodeManual: false, bervarian: !!produk, varian: [] };
+  const kms = JSON.stringify((b && b.Kemasan) || []), kmsSama = isEdit || teman.every(x => JSON.stringify(x.Kemasan || []) === kms);
+  _bf = {
+    edit: isEdit ? barang.KodeBarang : null, produk: produk || '', anak: anak, kodeManual: false, bervarian: !!produk, varian: [],
+    teks: !!produk && !jenis.length,  // produk lama yang variannya masih teks biasa
+    jenis: produk ? (jenis.length ? jenis : ['Varian']).map(j => ({ nama: j, nilai: [] })) : [{ nama: '', nilai: [] }],
+    atribut: anak && (barang.Atribut || []).length ? barang.Atribut.map(x => x.slice()) : null,
+    kemasan: kmsSama ? JSON.parse(kms) : [], cakupan: anak && teman.length > 1 ? cakupanVarian(teman, barang) : []
+  };
   const nilai = k => escapeHtml(b ? b[k] || '' : '');
   const kunci = produk ? 'readonly' : '';
   const html = `
     <form class="form-grid" id="bfForm" onsubmit="event.preventDefault(); saveBarang()" oninput="_bfUbah(event)" novalidate>
       ${anak ? `<div class="field full"><label>Produk</label><input type="text" value="${escapeHtml(barang.Produk)}" readonly>
-        <div class="text-xs text-muted mt-2">Nama produk diubah lewat tombol ✎ di baris produknya, atau <a href="#" onclick='event.preventDefault(); showAddBarangModal(null, ${jsArg(barang.Produk)})'>tambah varian lain</a>.</div></div>
-      <div class="field full"><label for="b_nama">Nama varian *</label><input type="text" id="b_nama" value="${escapeHtml(barang.Varian)}" autocomplete="off"></div>`
+        <div class="text-xs text-muted mt-2">Nama produk dan jenis varian diubah lewat tombol ✎ di baris produknya, atau <a href="#" onclick='event.preventDefault(); showAddBarangModal(null, ${jsArg(barang.Produk)})'>tambah varian lain</a>.</div></div>
+      ${_bf.atribut ? _bf.atribut.map((x, i) => `<div class="field"><label for="b_at_${i}">${escapeHtml(x[0])} *</label>${cbHtml('b_at_' + i, x[1], 'nilai', { jenis: x[0], label: x[0], ubah: `_bf.atribut[${i}][1] = this.value` })}</div>`).join('')
+        : `<div class="field full"><label for="b_nama">Nama varian *</label><input type="text" id="b_nama" value="${escapeHtml(barang.Varian)}" autocomplete="off"></div>`}`
       : `<div class="field full"><label for="b_nama" id="b_namaLabel">Nama barang *</label>
         <input type="text" id="b_nama" value="${escapeHtml(produk || (isEdit ? barang.NamaBarang : ''))}" ${kunci} placeholder="contoh: Soklin Bubuk 375 gram" autocomplete="off"></div>`}
       <div class="field">
@@ -200,8 +415,8 @@ async function showAddBarangModal(barang, produk) {
         <input type="text" id="b_kategori" list="dlKategori" value="${nilai('Kategori')}" ${kunci} placeholder="contoh: Deterjen" autocomplete="off">${_opsiKategori()}
       </div>
       <div class="field">
-        <label for="b_satuan">Satuan *</label>
-        <input type="text" id="b_satuan" value="${b ? nilai('Satuan') : 'pcs'}" ${kunci} placeholder="pcs, kg, box, dll">
+        <label for="b_satuan">Satuan terkecil *</label>
+        <input type="text" id="b_satuan" value="${b ? nilai('Satuan') : 'pcs'}" ${kunci} placeholder="pcs, kg, dll">
       </div>
       <div class="field full" id="b_kodeKotak">
         <label for="b_kode">Kode barang</label>
@@ -216,8 +431,9 @@ async function showAddBarangModal(barang, produk) {
         <label for="b_min">Stok minimum</label>
         <input type="number" id="b_min" value="${b ? b.StokMinimum || 0 : ''}" min="0" placeholder="0">
       </div>
-      ${isEdit || produk ? '' : `<div class="field full"><label class="kt-buka"><input type="checkbox" id="b_bervarian" onchange="_bfBervarian(this.checked)"> <span>Punya varian<small>Rasa, aroma, atau warna berbeda. Stoknya dihitung per varian.</small></span></label></div>`}
-      ${isEdit ? '' : `<div class="field full" id="bfVarian" hidden></div>`}
+      ${isEdit || produk ? '' : `<div class="field full"><label class="kt-buka"><input type="checkbox" id="b_bervarian" onchange="_bfBervarian(this.checked)"> <span>Punya varian<small>Misalnya beda ukuran, kemasan, rasa, atau warna. Stoknya dihitung per varian.</small></span></label></div>`}
+      ${isEdit ? '' : `<div class="field full" id="bfVarian" hidden><div id="bfJenis"></div><div id="bfKombinasi"></div></div>`}
+      <div class="field full" id="bfKemasan"></div>
       ${isEdit ? `
       <div class="field">
         <label for="b_status">Status</label>
@@ -255,13 +471,16 @@ async function showAddBarangModal(barang, produk) {
   openModal(isEdit ? (anak ? 'Edit Varian' : 'Edit Barang') : produk ? 'Tambah Varian' : 'Tambah Barang Baru', html, { small: true });
   _foto = { existingUrl: (barang && barang.GambarUrl) || '', pending: null, remove: false };
   refreshFotoPreview();
+  _bfKemasanRender();
   if (produk) _bfBervarian(true);
 }
 
 function _bfUbah(e) {
   const id = e.target.id;
   if (e.target.classList.contains('salah')) e.target.classList.remove('salah');
-  if (!_bf || _bf.edit) return;
+  if (!_bf) return;
+  if (id === 'b_harga' || id === 'b_satuan') _bfKemasanHint();
+  if (_bf.edit) return;
   if (id === 'b_kode') { _bf.kodeManual = !!e.target.value.trim(); return; }
   if (id === 'b_nama' || id === 'b_kategori') _bfKode();
   if (id === 'b_harga' || id === 'b_min') document.querySelectorAll('#bfVarian [data-ikut="' + id + '"]').forEach(x => { x.placeholder = $(id).value || '0'; });
@@ -273,72 +492,122 @@ function _bfKode() {
   if (!_bf.bervarian) { if (!_bf.kodeManual) $('b_kode').value = buatKodeBarang(kat, nama, ''); return; }
   const dipakai = _bf.varian.filter(v => v.manual).map(v => v.kode);
   _bf.varian.forEach((v, i) => {
-    if (!v.manual) { v.kode = _rapi(v.nama) ? buatKodeBarang(kat, nama, v.nama, dipakai) : ''; if (v.kode) dipakai.push(v.kode); }
+    if (!v.manual) { v.kode = v.pakai ? buatKodeBarang(kat, nama, v.nama, dipakai) : ''; if (v.kode) dipakai.push(v.kode); }
     if ($('bv_kode_' + i) && !v.manual) $('bv_kode_' + i).value = v.kode;
   });
 }
 
 function _bfBervarian(ya) {
   _bf.bervarian = ya;
-  if (ya && !_bf.varian.length) _bf.varian = _bf.produk ? [{ nama: '' }] : [{ nama: '' }, { nama: '' }];
   $('bfVarian').hidden = !ya;
   $('b_kodeKotak').hidden = ya;
   $('b_fotoKotak').hidden = ya;
   if ($('b_namaLabel')) $('b_namaLabel').textContent = ya ? 'Nama produk (tanpa varian) *' : 'Nama barang *';
+  _bfJenisRender();
+  _bfSusun();
+}
+
+// --- jenis & isinya (kepingan)
+function _bfJenisRender(fokus) {
+  if (!_bf.bervarian) return;
+  $('bfJenis').innerHTML = `<div class="text-xs text-muted mb-2">${_bf.teks ? 'Ketik nama varian barunya. Bisa ditempel sekaligus, dipisah koma. Untuk memisahkan ukuran dan kemasan, pakai tombol ✎ di baris produknya.'
+      : _bf.produk ? 'Pilih atau ketik isi tiap jenis. Kombinasi yang sudah ada dilewati.' : 'Isi jenisnya, lalu isi pilihannya. Yang pernah dipakai muncul sebagai saran; yang belum ada tinggal diketik.'}</div>` +
+    _bf.jenis.map((j, i) => `<div class="vj">
+      <div class="vj-atas">${cbHtml('bj_nama_' + i, j.nama, 'jenis', { ph: 'Jenis, contoh: ' + (i ? 'Kemasan' : 'Ukuran'), label: 'Jenis varian ' + (i + 1), kunci: !!_bf.produk, ubah: `_bfJenisNama(${i}, this.value)` })}
+        ${_bf.jenis.length > 1 && !_bf.produk ? `<button type="button" class="btn-icon" onclick="_bfJenisHapus(${i})" aria-label="Hapus jenis ${escapeHtml(j.nama || i + 1)}">×</button>` : ''}</div>
+      <div class="vj-isi"><span id="bj_chips_${i}" class="vj-chips"></span>${cbHtml('bj_nilai_' + i, '', 'nilai', { jenis: j.nama, chip: i, ph: 'Ketik isinya, lalu Enter', label: 'Isi ' + (j.nama || 'jenis ' + (i + 1)) })}</div>
+    </div>`).join('') +
+    (_bf.produk || _bf.jenis.length >= MAKS_JENIS ? '' : '<button type="button" class="btn-secondary btn-sm" onclick="_bfJenisTambah()">+ Tambah jenis varian</button>');
+  _bf.jenis.forEach((j, i) => { $('bj_nama_' + i).dataset.lanjut = 'bj_nilai_' + i; _bfChipRender(i); });
+  if (fokus) focusSel(fokus);
+}
+function _bfJenisNama(i, v) { _bf.jenis[i].nama = v; $('bj_nilai_' + i).dataset.jenis = v; _bfSusun(); }
+function _bfJenisTambah() { _bf.jenis.push({ nama: '', nilai: [] }); _bfJenisRender('bj_nama_' + (_bf.jenis.length - 1)); }
+function _bfJenisHapus(i) { _bf.jenis.splice(i, 1); _bfJenisRender(); _bfSusun(); }
+
+function _bfChipRender(i) {
+  $('bj_chips_' + i).innerHTML = _bf.jenis[i].nilai.map((v, n) => `<span class="vj-chip">${escapeHtml(v)}<button type="button" onclick="_bfChipHapus(${i}, ${n})" aria-label="Hapus ${escapeHtml(v)}">×</button></span>`).join('');
+}
+/** Tambah isi satu jenis; yang sudah ada dilewati dan ejaannya mengikuti yang pernah dipakai. */
+function _bfChip(i, daftar, fokus) {
+  const j = _bf.jenis[i];
+  daftar.forEach(t => { const v = _bf.teks ? _rapi(t) : nilaiKanonik(j.nama, t); if (v && !_samakan(j.nilai, v)) j.nilai.push(v); });
+  const inp = $('bj_nilai_' + i);
+  inp.value = '';
+  inp.classList.remove('salah');
+  _bfChipRender(i);
+  _bfSusun();
+  if (fokus) { inp.focus(); cbBuka(inp, true); }
+}
+function _bfChipHapus(i, n) { if (n < 0) return; _bf.jenis[i].nilai.splice(n, 1); _bfChipRender(i); _bfSusun(); }
+function _bfTempel(e, i) {
+  const teks = (e.clipboardData && e.clipboardData.getData('text')) || '';
+  if (!/[\n;]|,(?!\d)/.test(teks.trim())) return;
+  e.preventDefault();
+  _bfChip(i, teks.split(/[\n;]+|,(?!\d)/).map(s => s.replace(/^\s*(\d+[.)]|[-•*])\s+/, '')), true);
+}
+
+/** Susun semua kombinasi; kode, harga, dan centang yang sudah diisi tetap dipertahankan. */
+function _bfSusun() {
+  if (!_bf.bervarian) return;
+  const isi = _bf.jenis.filter(j => j.nilai.length), lama = {};
+  _bf.varian.forEach(v => { lama[v.kunci] = v; });
+  const ada = new Set(_bf.produk ? anggotaProduk(_bf.produk).map(b => kunciNilai(b.Varian)) : []);
+  let k = isi.length ? [[]] : [];
+  isi.forEach(j => { k = [].concat(...k.map(a => j.nilai.map(v => a.concat([[_rapi(j.nama), v]])))); });
+  _bf.dilewati = 0;
+  _bf.varian = k.map(a => {
+    const nama = a.map(x => x[1]).join(' '), kunci = a.map(x => kunciNilai(x[1])).join('|');
+    if (ada.has(kunciNilai(nama))) { _bf.dilewati++; return null; }
+    const v = lama[kunci], induk = v || lama[kunci.split('|').slice(0, -1).join('|')] || {};
+    return { kunci: kunci, atribut: a, nama: nama, kode: v ? v.kode : '', manual: v ? v.manual : false, harga: induk.harga, min: induk.min, pakai: v ? v.pakai : true };
+  }).filter(Boolean);
   _bfVarianRender();
   _bfKode();
 }
 
-function _bfVarianRender(fokus) {
-  if (!_bf.bervarian) return;
-  const isi = v => escapeHtml(v === undefined ? '' : v);
-  $('bfVarian').innerHTML = `<label>Varian *</label>
-    <div class="text-xs text-muted mb-3">Bisa ditempel sekaligus: satu per baris atau dipisah koma. Harga dan minimum yang kosong mengikuti isian di atas.</div>
-    ${_bf.varian.map((v, i) => `<div class="bv-baris">
-      <input type="text" class="bv-nama" id="bv_nama_${i}" value="${isi(v.nama)}" placeholder="contoh: Lavender" aria-label="Nama varian ${i + 1}" autocomplete="off"
-        oninput="_bf.varian[${i}].nama = this.value; _bfKode()" onchange="_bfPecah(${i}, this.value)" onpaste="_bfTempel(event, ${i})" onkeydown="_bfEnter(event, ${i})">
-      <button type="button" class="btn-icon" onclick="_bfHapus(${i})" aria-label="Hapus varian ${i + 1}">×</button>
-      <input type="text" class="bv-kode" id="bv_kode_${i}" value="${isi(v.kode)}" placeholder="Kode otomatis" aria-label="Kode varian ${i + 1}" maxlength="40" spellcheck="false" oninput="_bfKodeVarian(${i}, this.value)">
-      <input type="number" min="0" id="bv_harga_${i}" data-ikut="b_harga" value="${isi(v.harga)}" placeholder="${escapeHtml($('b_harga').value || '0')}" aria-label="Harga jual varian ${i + 1}" title="Harga jual" oninput="_bf.varian[${i}].harga = this.value">
-      <input type="number" min="0" id="bv_min_${i}" data-ikut="b_min" value="${isi(v.min)}" placeholder="${escapeHtml($('b_min').value || '0')}" aria-label="Stok minimum varian ${i + 1}" title="Stok minimum" oninput="_bf.varian[${i}].min = this.value">
-    </div>`).join('')}
-    <button type="button" class="btn-secondary btn-sm" onclick="_bfTambah()">+ Tambah varian</button>`;
-  if (fokus !== undefined) focusSel('bv_nama_' + fokus);
+function _bfVarianRender() {
+  const isi = v => escapeHtml(v === undefined ? '' : v), n = _bf.varian.filter(v => v.pakai).length;
+  $('bfKombinasi').innerHTML = (_bf.varian.length ? `<div class="bv-judul"><b>${n} varian</b><span>Hapus centang yang tidak dijual. Harga dan minimum yang kosong mengikuti isian di atas.</span></div>` : '') +
+    (_bf.dilewati ? `<div class="text-xs text-muted">${_bf.dilewati} kombinasi sudah ada, dilewati.</div>` : '') +
+    _bf.varian.map((v, i) => `<div class="bv-baris${v.pakai ? '' : ' mati'}">
+      <label class="bv-nama"><input type="checkbox" ${v.pakai ? 'checked' : ''} onchange="_bfPakai(${i}, this.checked)"><span>${escapeHtml(v.atribut.map(x => x[1]).join(' · '))}</span></label>
+      ${v.pakai ? `<input type="text" class="bv-kode" id="bv_kode_${i}" value="${isi(v.kode)}" placeholder="Kode otomatis" aria-label="Kode ${escapeHtml(v.nama)}" maxlength="40" spellcheck="false" oninput="_bfKodeVarian(${i}, this.value)">
+      <input type="number" min="0" id="bv_harga_${i}" data-ikut="b_harga" value="${isi(v.harga)}" placeholder="${escapeHtml($('b_harga').value || '0')}" aria-label="Harga jual ${escapeHtml(v.nama)}" title="Harga jual" oninput="_bf.varian[${i}].harga = this.value">
+      <input type="number" min="0" id="bv_min_${i}" data-ikut="b_min" value="${isi(v.min)}" placeholder="${escapeHtml($('b_min').value || '0')}" aria-label="Stok minimum ${escapeHtml(v.nama)}" title="Stok minimum" oninput="_bf.varian[${i}].min = this.value">` : ''}
+    </div>`).join('');
 }
-
+function _bfPakai(i, ya) { _bf.varian[i].pakai = ya; _bfVarianRender(); _bfKode(); }
 function _bfKodeVarian(i, nilai) {
   _bf.varian[i].manual = !!nilai.trim();
   _bf.varian[i].kode = nilai.trim();
 }
-function _bfTambah() { _bf.varian.push({ nama: '' }); _bfVarianRender(_bf.varian.length - 1); }
-function _bfHapus(i) {
-  _bf.varian.splice(i, 1);
-  if (!_bf.varian.length) _bf.varian.push({ nama: '' });
-  _bfVarianRender();
-  _bfKode();
+
+// --- satuan besar (dus, renteng)
+function _bfKemasanRender(fokus) {
+  const f = _bf;
+  $('bfKemasan').innerHTML = `<label>Satuan besar</label>
+    ${f.kemasan.map((k, i) => `<div class="bk-baris">${cbHtml('bk_nama_' + i, k.nama, 'satuan', { ph: 'contoh: Dus', label: 'Nama satuan besar ' + (i + 1), ubah: `_bf.kemasan[${i}].nama = this.value; _bfKemasanHint()` })}
+      <input type="number" id="bk_isi_${i}" min="2" step="1" value="${escapeHtml(k.isi || '')}" placeholder="Isi" aria-label="Isi satuan besar ${i + 1}" oninput="_bf.kemasan[${i}].isi = this.value; _bfKemasanHint()">
+      <input type="number" id="bk_harga_${i}" min="0" value="${escapeHtml(k.harga || '')}" aria-label="Harga jual satuan besar ${i + 1}" oninput="_bf.kemasan[${i}].harga = this.value; _bfKemasanHint()">
+      <button type="button" class="btn-icon" onclick="_bf.kemasan.splice(${i}, 1); _bfKemasanRender()" aria-label="Hapus satuan besar ${i + 1}">×</button>
+      <small id="bk_ket_${i}"></small></div>`).join('')}
+    ${f.kemasan.length ? '' : '<div class="text-xs text-muted mb-2">Untuk beli atau jual per dus atau renteng. Stok tetap dihitung dalam satuan terkecil.</div>'}
+    ${f.kemasan.length < MAKS_KEMASAN ? `<button type="button" class="btn-secondary btn-sm" onclick="_bf.kemasan.push({ nama: '', isi: '', harga: '' }); _bfKemasanRender('bk_nama_' + (_bf.kemasan.length - 1))">+ ${f.kemasan.length ? 'Satuan besar lain' : 'Dus, renteng, …'}</button>` : ''}
+    ${f.cakupan.length > 1 ? `<div class="mt-2"><label for="bk_untuk">Satuan besar berlaku untuk</label><select id="bk_untuk">${f.cakupan.map((c, i) => `<option value="${i}">${escapeHtml(c.label)}</option>`).join('')}</select></div>`
+      : f.edit ? '' : `<div class="text-xs text-muted mt-2" id="bkCatatan" ${f.kemasan.length && f.bervarian ? '' : 'hidden'}>Berlaku untuk semua varian baru ini. Bila isinya berbeda per ukuran, ubah lewat tombol ✎ di variannya.</div>`}`;
+  _bfKemasanHint();
+  if (fokus) focusSel(fokus);
 }
-function _bfEnter(e, i) {
-  if (e.key !== 'Enter') return;
-  e.preventDefault();
-  if (/[,;\n]/.test(e.target.value)) { _bfPecah(i, e.target.value); return; }
-  if (i < _bf.varian.length - 1) focusSel('bv_nama_' + (i + 1)); else if (e.target.value.trim()) _bfTambah();
-}
-function _bfTempel(e, i) {
-  const teks = (e.clipboardData && e.clipboardData.getData('text')) || '';
-  if (!/[\n,;]/.test(teks.trim())) return;
-  e.preventDefault();
-  _bfPecah(i, teks);
-}
-/** "Lavender, Peony, Rose" di satu kolom → tiga baris; nama yang sudah ada dilewati. */
-function _bfPecah(i, teks) {
-  if (!/[\n,;]/.test(teks)) return;
-  const ada = new Set(_bf.varian.map((v, k) => k === i ? '' : kunciNama(v.nama)));
-  const baru = teks.split(/[\n,;]+/).map(s => _rapi(s.replace(/^\s*(\d+[.)]|[-•*])\s+/, ''))).filter(s => { const k = kunciNama(s); if (!k || ada.has(k)) return false; ada.add(k); return true; });
-  _bf.varian[i].nama = baru.shift() || '';
-  _bf.varian.splice(i + 1, 0, ...baru.map(nama => ({ nama: nama })));
-  _bf.varian = _bf.varian.filter((v, k) => k <= i + baru.length || _rapi(v.nama));  // baris kosong di bawahnya tidak perlu lagi
-  _bfVarianRender();
-  _bfKode();
+function _bfKemasanHint() {
+  if (!$('bfKemasan')) return;
+  const harga = Number($('b_harga').value) || 0, sat = _rapi($('b_satuan').value) || 'satuan';
+  _bf.kemasan.forEach((k, i) => {
+    const isi = Number(k.isi) || 0, h = Number(k.harga) || 0, nama = _rapi(k.nama) || 'satuan besar', biasa = isi * harga;
+    $('bk_harga_' + i).placeholder = biasa ? String(biasa) : 'Harga jual';
+    $('bk_ket_' + i).textContent = isi < 2 ? 'Isi = berapa ' + sat + ' dalam satu ' + nama + '. Harga jual boleh kosong.'
+      : '1 ' + nama + ' = ' + fmtNum(isi) + ' ' + sat + (h ? ', dijual ' + fmtRp(h) + ' (' + fmtRp(h / isi) + ' per ' + sat + ')' : biasa ? ', dijual ' + fmtRp(biasa) + ' (isi × harga jual)' : '');
+  });
 }
 
 function _bfSalah(id, pesan) {
@@ -349,9 +618,18 @@ function _bfSalah(id, pesan) {
 
 async function saveBarang() {
   const f = _bf, isEdit = !!f.edit;
-  const nama = _rapi($('b_nama').value), satuan = _rapi($('b_satuan').value);
+  const nama = f.atribut ? f.atribut.map(x => x[1]).join(' ') : _rapi($('b_nama').value), satuan = _rapi($('b_satuan').value);
+  if (f.atribut) for (let i = 0; i < f.atribut.length; i++) if (!_rapi(f.atribut[i][1])) return _bfSalah('b_at_' + i, f.atribut[i][0] + ' belum diisi');
   if (!nama) return _bfSalah('b_nama', f.bervarian ? 'Nama produk belum diisi' : f.anak ? 'Nama varian belum diisi' : 'Nama barang belum diisi');
   if (!satuan) return _bfSalah('b_satuan', 'Satuan belum diisi');
+  const kemasan = [];
+  for (let i = 0; i < f.kemasan.length; i++) {
+    const k = f.kemasan[i], n = _rapi(k.nama), isi = Number(k.isi);
+    if (!n && !k.isi && !k.harga) continue;
+    if (!n) return _bfSalah('bk_nama_' + i, 'Nama satuan besar belum diisi');
+    if (!(isi >= 2) || isi % 1) return _bfSalah('bk_isi_' + i, 'Isi ' + n + ' harus bilangan bulat, minimal 2');
+    kemasan.push({ nama: _samakan(daftarSatuanBesar(), n) || _rapiNilai(n), isi: isi, harga: Number(k.harga) || 0 });
+  }
   const data = {
     kodeBarang: $('b_kode').value.trim(),
     namaBarang: nama,
@@ -361,24 +639,32 @@ async function saveBarang() {
     stokMinimum: Number($('b_min').value) || 0,
     deskripsi: $('b_deskripsi').value.trim(),
     tampilWeb: $('b_web').checked,
-    preOrder: $('b_po').checked
+    preOrder: $('b_po').checked,
+    kemasan: kemasan
   };
   if (isEdit) {
     data.status = $('b_status').value;
-    if (f.anak) { data.varian = nama; delete data.namaBarang; }
+    if (f.atribut) data.atribut = f.atribut.map(x => [x[0], nilaiKanonik(x[0], x[1])]);
+    if (f.anak) { if (!f.atribut) data.varian = nama; delete data.namaBarang; }
+    if ($('bk_untuk')) data.kemasanUntuk = f.cakupan[$('bk_untuk').value].kode;
   } else if (f.bervarian) {
-    const isi = f.varian.map((v, i) => ({ v: v, i: i })).filter(x => _rapi(x.v.nama));
-    if (!isi.length) return _bfSalah('bv_nama_0', 'Isi minimal satu varian');
-    const ada = new Set(anggotaProduk(nama).map(b => kunciNama(b.Varian)));
-    for (const x of isi) {
-      const k = kunciNama(x.v.nama);
-      if (ada.has(k)) return _bfSalah('bv_nama_' + x.i, 'Varian "' + _rapi(x.v.nama) + '" sudah ada');
-      if (!x.v.kode) return _bfSalah('bv_kode_' + x.i, 'Kode varian belum diisi');
-      ada.add(k);
+    f.jenis.forEach((j, i) => { if ($('bj_nilai_' + i).value.trim()) _bfChip(i, [$('bj_nilai_' + i).value]); });  // teks yang belum di-Enter
+    const jenisAda = new Set();
+    for (let i = 0; i < f.jenis.length; i++) {
+      const j = _rapi(f.jenis[i].nama);
+      if (!j) return _bfSalah('bj_nama_' + i, 'Jenis varian belum diisi, misalnya Ukuran atau Rasa');
+      if (jenisAda.has(kunciNama(j))) return _bfSalah('bj_nama_' + i, 'Jenis "' + j + '" tercantum dua kali');
+      if (!f.jenis[i].nilai.length) return _bfSalah('bj_nilai_' + i, 'Isi ' + j + ' belum ada');
+      jenisAda.add(kunciNama(j));
     }
+    const isi = f.varian.map((v, i) => ({ v: v, i: i })).filter(x => x.v.pakai);
+    if (!isi.length) return _bfSalah('bj_nilai_0', f.varian.length ? 'Centang minimal satu varian' : 'Semua kombinasi ini sudah ada');
+    if (isi.length > MAKS_VARIAN) return _bfSalah('bj_nilai_0', 'Maksimal ' + MAKS_VARIAN + ' varian sekali simpan');
+    for (const x of isi) if (!x.v.kode) return _bfSalah('bv_kode_' + x.i, 'Kode varian belum diisi');
     const angka = (v, dasar) => v === undefined || v === '' ? dasar : Number(v) || 0;
     data.produk = nama;
-    data.varian = isi.map(x => ({ varian: _rapi(x.v.nama), kodeBarang: x.v.kode, otomatis: !x.v.manual, hargaJual: angka(x.v.harga, data.hargaJual), stokMinimum: angka(x.v.min, data.stokMinimum) }));
+    data.varian = isi.map(x => Object.assign(f.teks ? { varian: x.v.nama } : { atribut: x.v.atribut },
+      { kodeBarang: x.v.kode, otomatis: !x.v.manual, hargaJual: angka(x.v.harga, data.hargaJual), stokMinimum: angka(x.v.min, data.stokMinimum) }));
   } else {
     if (!data.kodeBarang) return _bfSalah('b_kode', 'Kode barang belum diisi');
     data.otomatis = !f.kodeManual;
@@ -441,50 +727,90 @@ function _sisaVarian(nama, produk) {
 
 async function showProdukModal(produk) {
   await ensureBarangCache();
-  const awal = produk ? anggotaProduk(produk) : [];
+  const awal = produk ? anggotaProduk(produk).sort(urutVarian) : [], jenis = jenisProduk(awal);
   const satu = k => awal.length && new Set(awal.map(b => _rapi(b[k]))).size === 1 ? awal[0][k] : '';
-  _pr = { awal: awal.map(b => b.KodeBarang), produkManual: !!produk, pilih: awal.map(b => ({ kode: b.KodeBarang, varian: b.Varian, manual: true })) };
+  _pr = { awal: awal.map(b => b.KodeBarang), produkManual: !!produk, jenis: jenis.length ? jenis : ['Varian'], jenisManual: !!jenis.length,
+    pilih: awal.map(b => ({ kode: b.KodeBarang, nilai: jenis.length ? b.Atribut.map(x => x[1]) : [], manual: !!jenis.length })) };
   openModal(produk ? 'Edit Produk' : 'Kelompokkan Varian', `
-    ${produk ? '' : '<p class="text-sm text-muted mb-3">Centang barang yang sebenarnya satu produk, misalnya semua aroma Soklin bubuk. Stok, kode, dan riwayatnya tidak berubah.</p>'}
+    ${produk ? '' : '<p class="text-sm text-muted mb-3">Centang barang yang sebenarnya satu produk, misalnya semua ukuran dan kemasan Minyak Kita. Stok, kode, dan riwayatnya tidak berubah.</p>'}
     <div class="form-grid">
       <div class="field full"><label for="pr_nama">Nama produk (tanpa varian) *</label><input type="text" id="pr_nama" value="${escapeHtml(produk || '')}" autocomplete="off" oninput="_prNama()"></div>
       <div class="field"><label for="pr_kategori">Kategori</label><input type="text" id="pr_kategori" list="dlKategori" value="${escapeHtml(satu('Kategori'))}" placeholder="Tidak diubah" autocomplete="off">${_opsiKategori()}</div>
-      <div class="field"><label for="pr_satuan">Satuan</label><input type="text" id="pr_satuan" value="${escapeHtml(satu('Satuan'))}" placeholder="Tidak diubah"></div>
+      <div class="field"><label for="pr_satuan">Satuan terkecil</label><input type="text" id="pr_satuan" value="${escapeHtml(satu('Satuan'))}" placeholder="Tidak diubah"></div>
     </div>
+    <div id="prJenis" class="mt-2"></div>
     <div id="prPilih" class="mt-2"></div>
     <div class="field mt-2"><label for="pr_cari">${produk ? 'Tambah barang lain ke produk ini' : 'Pilih barang'}</label><input type="search" id="pr_cari" placeholder="Cari nama atau kode" oninput="_prDaftar()"></div>
     <div id="prDaftar" class="pr-daftar"></div>
     <div class="modal-footer" style="margin:20px -24px -24px;"><button class="btn-secondary" onclick="closeModal()">Batal</button><button class="btn-primary" onclick="simpanProduk()">Simpan</button></div>`, { small: true });
+  _prSegarkan();
+}
+
+const _prBarang = kode => state.barangCache.find(b => b.KodeBarang === kode);
+const _prTeks = kode => { const b = _prBarang(kode); return _pr.awal.indexOf(kode) !== -1 ? b.Varian : _sisaVarian(b.NamaBarang, $('pr_nama').value); };
+
+function _prSegarkan() {
+  if (!_pr.jenisManual) _pr.jenis = tebakJenis(_pr.pilih.map(p => _prTeks(p.kode)));
+  _prIsiVarian();
+  _prJenis();
   _prPilih();
   _prDaftar();
 }
 
-const _prBarang = kode => state.barangCache.find(b => b.KodeBarang === kode);
-
 function _prNama() {
   _pr.produkManual = !!$('pr_nama').value.trim();
   $('pr_nama').classList.remove('salah');
+  const n = _pr.jenis.length;
+  if (!_pr.jenisManual) _pr.jenis = tebakJenis(_pr.pilih.map(p => _prTeks(p.kode)));
   _prIsiVarian();
+  if (_pr.jenis.length !== n) { _prJenis(); _prPilih(); }
 }
 
-/** Nama varian yang belum diketik sendiri diisi dari sisa nama barangnya. */
+/** Isi yang belum diketik sendiri diambil dari nama barangnya, dibagi menurut jenis. */
 function _prIsiVarian() {
-  const produk = $('pr_nama').value;
   _pr.pilih.forEach((p, i) => {
-    if (p.manual) return;
-    p.varian = _sisaVarian(_prBarang(p.kode).NamaBarang, produk);
-    if ($('pr_v_' + i)) $('pr_v_' + i).value = p.varian;
+    if (!p.manual) p.nilai = pecahVarian(_prTeks(p.kode), _pr.jenis);
+    _pr.jenis.forEach((j, n) => { const el = $('pr_v_' + i + '_' + n); if (el) { el.value = p.nilai[n] || ''; el.dataset.jenis = j; el.placeholder = j || 'Isi'; } });
   });
+}
+
+function _prJenis(fokus) {
+  $('prJenis').innerHTML = !_pr.pilih.length ? '' : `<label class="pr-judul">Jenis varian</label>
+    <div class="pr-jenis">${_pr.jenis.map((j, i) => `<span>${cbHtml('pr_j_' + i, j, 'jenis', { ph: 'Jenis, contoh: Rasa', label: 'Jenis varian ' + (i + 1), ubah: `_prJenisNama(${i}, this.value)` })}
+      ${_pr.jenis.length > 1 ? `<button type="button" class="btn-icon" onclick="_prJenisHapus(${i})" aria-label="Hapus jenis ${escapeHtml(j)}">×</button>` : ''}</span>`).join('')}
+      ${_pr.jenis.length < MAKS_JENIS ? '<button type="button" class="btn-secondary btn-sm" onclick="_prJenisTambah()">+ Jenis lain</button>' : ''}</div>
+    <div class="text-xs text-muted">${_pr.jenis.length === 1 && kunciNama(_pr.jenis[0]) === 'varian' ? 'Boleh diganti menjadi Rasa, Aroma, Warna, atau jenis baru.' : 'Contoh: Ukuran dan Kemasan. Lengkapi isinya di tiap barang di bawah.'}</div>`;
+  if (fokus) focusSel(fokus);
+}
+function _prJenisNama(i, v) { _pr.jenisManual = true; _pr.jenis[i] = v; _prIsiVarian(); }
+function _prJenisTambah() {
+  _pr.jenisManual = true;
+  _pr.jenis.push('');
+  _pr.pilih.forEach(p => p.nilai.push(''));
+  _prIsiVarian();
+  _prJenis('pr_j_' + (_pr.jenis.length - 1));
+  _prPilih();
+}
+function _prJenisHapus(i) {
+  _pr.jenisManual = true;
+  _pr.jenis.splice(i, 1);
+  _pr.pilih.forEach(p => p.nilai.splice(i, 1));
+  _prIsiVarian();
+  _prJenis();
+  _prPilih();
 }
 
 function _prPilih() {
   $('prPilih').innerHTML = _pr.pilih.length ? `<label class="pr-judul">Varian (${_pr.pilih.length})</label>` + _pr.pilih.map((p, i) => {
     const b = _prBarang(p.kode);
-    return `<div class="pr-baris">${productThumb(b.KodeBarang, b.NamaBarang, b.GambarUrl)}<div class="pr-isi"><input type="text" id="pr_v_${i}" value="${escapeHtml(p.varian)}" placeholder="Nama varian" aria-label="Nama varian ${escapeHtml(b.NamaBarang)}" autocomplete="off"
-      oninput="_pr.pilih[${i}].varian = this.value; _pr.pilih[${i}].manual = true; this.classList.remove('salah')"><small>${escapeHtml(b.NamaBarang)} · stok ${fmtNum(b.StokSekarang)}</small></div>
+    return `<div class="pr-baris">${productThumb(b.KodeBarang, b.NamaBarang, b.GambarUrl)}<div class="pr-isi"><div class="pr-nilai">${_pr.jenis.map((j, n) =>
+      cbHtml('pr_v_' + i + '_' + n, p.nilai[n], 'nilai', { jenis: j, ph: j || 'Isi', label: (j || 'Isi') + ' ' + b.NamaBarang, ubah: `_prNilai(${i}, ${n}, this.value)` })).join('')}</div><small>${escapeHtml(b.NamaBarang)} · stok ${fmtNum(b.StokSekarang)}</small></div>
       <button type="button" class="btn-icon" onclick='_prCentang(${jsArg(p.kode)}, false)' title="Lepas dari produk" aria-label="Lepas ${escapeHtml(b.NamaBarang)}">×</button></div>`;
   }).join('') : '';
+  // Yang tidak tertebak langsung ditandai
+  if (_pr.jenis.length > 1) _pr.pilih.forEach((p, i) => _pr.jenis.forEach((j, n) => { if (!p.nilai[n]) $('pr_v_' + i + '_' + n).classList.add('salah'); }));
 }
+function _prNilai(i, n, v) { _pr.pilih[i].nilai[n] = v; _pr.pilih[i].manual = true; }
 
 function _prDaftar() {
   const q = kunciNama($('pr_cari').value).split(' ').filter(Boolean), dipilih = new Set(_pr.pilih.map(p => p.kode));
@@ -497,30 +823,36 @@ function _prDaftar() {
 function _prCentang(kode, ya) {
   if (ya) {
     const b = _prBarang(kode);
-    _pr.pilih.push({ kode: kode, varian: '', manual: false });
+    _pr.pilih.push({ kode: kode, nilai: [], manual: false });
     if (!$('pr_kategori').value && _pr.pilih.length === 1) $('pr_kategori').value = b.Kategori || '';
     if (!$('pr_satuan').value && _pr.pilih.length === 1) $('pr_satuan').value = b.Satuan || '';
   } else _pr.pilih = _pr.pilih.filter(p => p.kode !== kode);
   if (!_pr.produkManual) $('pr_nama').value = _namaBersama(_pr.pilih.map(p => _prBarang(p.kode).NamaBarang));
-  _prIsiVarian();
-  _prPilih();
-  _prDaftar();
+  _prSegarkan();
 }
 
 async function simpanProduk() {
-  const produk = _rapi($('pr_nama').value), pilih = _pr.pilih, ada = new Set();
+  const produk = _rapi($('pr_nama').value), pilih = _pr.pilih, ada = new Set(), jenis = _pr.jenis.map(_rapi);
   const lepas = _pr.awal.filter(k => !pilih.some(p => p.kode === k));
   if (!pilih.length && !lepas.length) { showToast('Centang barangnya dulu', 'warning'); return; }
   if (pilih.length && !produk) return _bfSalah('pr_nama', 'Nama produk belum diisi');
+  const teks = jenis.length === 1 && kunciNama(jenis[0]) === 'varian';  // tanpa jenis: varian teks biasa
+  if (pilih.length) for (let n = 0; n < jenis.length; n++) {
+    if (!jenis[n]) return _bfSalah('pr_j_' + n, 'Nama jenis varian belum diisi');
+    if (jenis.findIndex(j => kunciNama(j) === kunciNama(jenis[n])) !== n) return _bfSalah('pr_j_' + n, 'Jenis "' + jenis[n] + '" tercantum dua kali');
+  }
+  const anggota = [];
   for (let i = 0; i < pilih.length; i++) {
-    const k = kunciNama(pilih[i].varian);
-    if (!k) return _bfSalah('pr_v_' + i, 'Nama varian belum diisi');
-    if (ada.has(k)) return _bfSalah('pr_v_' + i, 'Varian "' + _rapi(pilih[i].varian) + '" tercantum dua kali');
+    const nilai = jenis.map((j, n) => teks ? _rapi(pilih[i].nilai[n]) : nilaiKanonik(j, pilih[i].nilai[n])), kosong = nilai.findIndex(v => !v);
+    if (kosong !== -1) return _bfSalah('pr_v_' + i + '_' + kosong, jenis[kosong] + ' untuk "' + _prBarang(pilih[i].kode).NamaBarang + '" belum diisi');
+    const k = nilai.map(kunciNilai).join('|');
+    if (ada.has(k)) return _bfSalah('pr_v_' + i + '_0', 'Varian "' + nilai.join(' · ') + '" tercantum dua kali');
     ada.add(k);
+    anggota.push(teks ? { kode: pilih[i].kode, varian: nilai[0] } : { kode: pilih[i].kode, atribut: jenis.map((j, n) => [j, nilai[n]]) });
   }
   const res = await api('aturProduk', {
     produk: produk, kategori: $('pr_kategori').value.trim() ? kategoriKanonik($('pr_kategori').value) : '', satuan: $('pr_satuan').value.trim(),
-    anggota: pilih.map(p => ({ kode: p.kode, varian: _rapi(p.varian) })), lepas: lepas
+    anggota: anggota, lepas: lepas
   });
   showToast(res ? res.message : 'Error', res && res.success ? 'success' : 'danger');
   if (!res || !res.success) return;

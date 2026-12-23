@@ -95,6 +95,7 @@
     .tambah { position: relative; z-index: 1; width: 42px; height: 42px; border-radius: 14px; background: var(--brand); color: #fff; display: grid; place-items: center; flex: none; }
     .pilih { min-height: 38px; padding: 0 15px; border-radius: 14px; background: #fff1e8; color: #a23b06; font-weight: 700; font-size: 13.5px; display: grid; place-items: center; flex: none; }
     .varian { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 12px; } .varian .chip { white-space: normal; text-align: left; padding: 7px 14px; } .varian .chip small { margin-left: 6px; font-weight: 500; opacity: .75; } .varian .kosongkan { color: var(--muted); }
+    .jenis { margin-top: 12px; font-size: 13px; font-weight: 700; } .jenis + .varian { margin-top: 6px; } .varian .chip:disabled { opacity: .45; border-style: dashed; text-decoration: line-through; cursor: not-allowed; }
     .tambah:hover { background: #d95513; } .tambah svg { width: 20px; height: 20px; stroke-width: 2.6; }
     .jml { position: relative; z-index: 1; display: inline-flex; align-items: center; background: #f0f3f9; border-radius: 14px; }
     .jml button { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 14px; } .jml button:hover { background: #e2e8f3; } .jml svg { width: 18px; height: 18px; stroke-width: 2.4; }
@@ -244,6 +245,17 @@
   function pakaiData(d) {
     data = d; peta = {}; produk = {};
     d.barang.forEach(b => { peta[b.kode] = b; if (b.varian) { const k = kunciProduk(b); (produk[k] = produk[k] || []).push(b); } });
+    Object.keys(produk).forEach(k => produk[k].sort(urutVarian));
+  }
+  // Ukuran kecil dulu (500 ml, 1 L, 2 L); selain itu menurut abjad
+  function urutVarian(a, b) {
+    const n = t => { const m = String(t).match(/^(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l)\b/i); return m ? Number(m[1].replace(',', '.')) * (/^(kg|l)$/i.test(m[2]) ? 1000 : 1) : null; };
+    const p = a.atribut || [], q = b.atribut || [];
+    for (let i = 0; i < Math.min(p.length, q.length); i++) {
+      const x = n(p[i][1]), y = n(q[i][1]), c = x !== null && y !== null && x !== y ? x - y : p[i][1].localeCompare(q[i][1], 'id', { numeric: true });
+      if (c) return c;
+    }
+    return 0;
   }
   function kontrolJumlah(b, qty) {
     return '<div class="jml" data-kode="' + esc(b.kode) + '"><button type="button" data-ubah="-1" aria-label="Kurangi ' + esc(b.nama) + '">' + IKON.minus + '</button><input inputmode="' + (pecahan(b) ? 'decimal' : 'numeric') + '" value="' + String(qty).replace('.', ',') + '" aria-label="Jumlah ' + esc(b.nama) + '"><button type="button" data-ubah="1" aria-label="Tambah ' + esc(b.nama) + '">' + IKON.plus + '</button></div>';
@@ -328,12 +340,27 @@
 
   // Lisensi foto mewajibkan asalnya dicantumkan
   const kreditFoto = b => /^https:\/\/world\.openfoodfacts\.org\/product\/\d+$/.test(b.sumberFoto || '') ? '<p class="muted" style="font-size:.75rem">Foto: <a href="' + esc(b.sumberFoto) + '" target="_blank" rel="noopener">Open Food Facts</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC BY-SA 3.0</a>), diperkecil</p>' : '';
-  const pilihVarian = (b, g) => g ? '<div class="varian" role="group" aria-label="Pilih varian">' + g.map(v => '<button type="button" class="chip' + (bisaPesan(v) ? '' : ' kosongkan') + '" data-varian="' + esc(v.kode) + '" aria-pressed="' + (v === b) + '">' + esc(v.varian) + (v.stok > 0 ? '' : '<small>' + (v.preOrder ? 'pre order' : 'habis') + '</small>') + '</button>').join('') + '</div>' : '';
-  function gantiVarian(kode) {
+  const statusVarian = v => v.stok > 0 ? '' : '<small>' + (v.preOrder ? 'pre order' : 'habis') + '</small>';
+  /** Satu baris pilihan per jenis (Ukuran, lalu Kemasan). Isi yang tidak dijual bersama pilihan di atasnya dimatikan. */
+  function pilihJenis(b, g) {
+    return b.atribut.map((a, n) => {
+      const nilai = g.map(v => v.atribut[n][1]).filter((x, i, l) => l.indexOf(x) === i);
+      return '<div class="jenis" id="jenis' + n + '">' + esc(a[0]) + '</div><div class="varian" role="group" aria-labelledby="jenis' + n + '">' + nilai.map(x => {
+        const calon = g.filter(v => v.atribut[n][1] === x && v.atribut.every((y, i) => i >= n || y[1] === b.atribut[i][1]));
+        if (!calon.length) return '<button type="button" class="chip" disabled>' + esc(x) + '</button>';
+        const nilaiCocok = v => v.atribut.filter((y, i) => y[1] === b.atribut[i][1]).length * 2 + (bisaPesan(v) ? 1 : 0);
+        const v = calon.slice().sort((p, q) => nilaiCocok(q) - nilaiCocok(p))[0], semuaHabis = !calon.some(bisaPesan), akhir = n === b.atribut.length - 1;
+        return '<button type="button" class="chip' + (semuaHabis ? ' kosongkan' : '') + '" data-varian="' + esc(v.kode) + '" data-jenis="' + n + '" aria-pressed="' + (x === a[1]) + '">' + esc(x) + (akhir ? statusVarian(v) : semuaHabis ? '<small>habis</small>' : '') + '</button>';
+      }).join('') + '</div>';
+    }).join('');
+  }
+  const berjenis = g => { const k = v => (v.atribut || []).map(x => x[0].toLowerCase()).join('|'); return !!k(g[0]) && g.every(v => k(v) === k(g[0])); };
+  const pilihVarian = (b, g) => g && berjenis(g) ? pilihJenis(b, g) : g ? '<div class="varian" role="group" aria-label="Pilih varian">' + g.map(v => '<button type="button" class="chip' + (bisaPesan(v) ? '' : ' kosongkan') + '" data-varian="' + esc(v.kode) + '" aria-pressed="' + (v === b) + '">' + esc(v.varian) + statusVarian(v) + '</button>').join('') + '</div>' : '';
+  function gantiVarian(kode, jenis) {
     const g = $('detail').querySelector('.gulir'), atas = g ? g.scrollTop : 0;
     bukaDetail(kode);
     $('detail').querySelector('.gulir').scrollTop = atas;
-    const el = $('detail').querySelector('[data-varian="' + CSS.escape(kode) + '"]');
+    const el = $('detail').querySelector((jenis ? '[data-jenis="' + jenis + '"]' : '') + '[data-varian][aria-pressed="true"]');
     if (el) el.focus({ preventScroll: true });
   }
   function bukaDetail(kode) {
@@ -597,7 +624,7 @@
     else if ((el = k('[data-ubah]'))) { const w = k('.jml'), n = keranjang[w.dataset.kode] || 0, u = el.dataset.ubah; aturJumlah(w.dataset.kode, bulat2(n + Number(u))); const lagi = document.querySelector((document.querySelector('dialog[open]') ? 'dialog[open] ' : '#daftar ') + '.jml[data-kode="' + CSS.escape(w.dataset.kode) + '"] [data-ubah="' + u + '"]'); if (lagi) lagi.focus({ preventScroll: true }); }
     else if ((el = k('[data-hapus]'))) aturJumlah(el.dataset.hapus, 0);
     else if ((el = k('[data-detail]'))) bukaDetail(el.dataset.detail);
-    else if ((el = k('[data-varian]'))) gantiVarian(el.dataset.varian);
+    else if ((el = k('[data-varian]'))) gantiVarian(el.dataset.varian, el.dataset.jenis);
     else if ((el = k('[data-kat]'))) { kategori = el.dataset.kat; tampilDaftar(); keAtasDaftar(); }
     else if (k('#bukaKeranjang') || k('[data-keranjang]')) bukaKeranjang();
     else if (k('[data-muat]')) { gagalMuat = false; tampilDaftar(); muat(); }

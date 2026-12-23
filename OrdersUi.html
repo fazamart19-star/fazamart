@@ -447,37 +447,70 @@ function renderKatalogTabel() {
   }).join('')}</tbody></table></div>` : '<div class="empty-state">Barang tidak ditemukan</div>';
 }
 
-/** semua = dibuka dari baris produk: harga berlaku untuk semua variannya. */
+let _hg = null;  // { kode, cakupan: [{ label, kode }] }
+/** semua = dibuka dari baris produk. Bawaan: cakupan terluas yang harganya sekarang sama, supaya 1 L dan 2 L tidak tertukar. */
 function showHargaModal(kode, semua) {
-  const b = _orBarang(kode);
-  if (!b) return;
-  const teman = b.Varian ? anggotaProduk(b.Produk) : [], sidik = x => [x.HargaJual, x.HargaPromo, x.PromoMulai, x.PromoSelesai].join('|');
-  const samaSemua = teman.every(x => sidik(x) === sidik(b)), harga = teman.map(x => Number(x.HargaJual) || 0);
+  const asal = _orBarang(kode);
+  if (!asal) return;
+  const teman = asal.Varian ? anggotaProduk(asal.Produk) : [], sidik = x => [x.HargaJual, x.HargaPromo, x.PromoMulai, x.PromoSelesai].join('|');
+  const cakupan = teman.length > 1 ? cakupanVarian(teman, semua ? null : asal) : [], seragam = c => c.kode.every(k => sidik(_orBarang(k)) === sidik(_orBarang(c.kode[0])));
+  let pilih = cakupan.length - 1;
+  if (pilih > 0 && !seragam(cakupan[pilih])) pilih = semua ? 0 : Math.max(0, cakupan.findIndex((c, i) => i && seragam(c)));
+  _hg = { kode: kode, cakupan: cakupan };
+  const b = semua && cakupan.length ? _orBarang(cakupan[pilih].kode[0]) : asal;
   openModal('Ubah Harga', `<div class="item-cell mb-3">${productThumb(b.KodeBarang, b.NamaBarang, b.GambarUrl)}<span class="fw-600">${escapeHtml(semua ? b.Produk : b.NamaBarang)}</span></div>
     <div class="form-grid" oninput="_contohHarga()">
+      ${cakupan.length ? `<div class="field full"><label for="hg_untuk">Berlaku untuk</label><select id="hg_untuk" onchange="_hgCakupan(${!!semua})">${cakupan.map((c, i) => `<option value="${i}" ${i === pilih ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}</select><div class="text-xs or-awas mt-2" id="hg_beda"></div></div>` : ''}
       <div class="field full"><label for="hg_jual">Harga jual per ${escapeHtml(b.Satuan || 'satuan')} *</label><input type="number" id="hg_jual" min="1" value="${b.HargaJual || ''}"></div>
       <div class="field full"><label for="hg_promo">Harga promo (kosong = tanpa promo)</label><input type="number" id="hg_promo" min="0" value="${b.HargaPromo || ''}"></div>
       <div class="field"><label for="hg_mulai">Promo mulai (kosong = sekarang)</label><input type="date" id="hg_mulai" value="${b.PromoMulai || ''}"></div>
       <div class="field"><label for="hg_selesai">Promo selesai (kosong = terus)</label><input type="date" id="hg_selesai" value="${b.PromoSelesai || ''}"></div>
-      ${teman.length > 1 ? `<div class="field full"><label class="kt-buka"><input type="checkbox" id="hg_semua" ${semua || samaSemua ? 'checked' : ''}> <span>Terapkan ke semua ${teman.length} varian ${escapeHtml(b.Produk)}${samaSemua ? '' : `<small class="or-awas">Harga variannya sekarang berbeda (${fmtRp(Math.min(...harga))} s/d ${fmtRp(Math.max(...harga))}) dan akan disamakan bila dicentang.</small>`}</span></label></div>` : ''}
+      <div class="field full" id="hg_besar"></div>
     </div><div class="mb-contoh" id="hg_contoh" aria-live="polite"></div>
-    <div class="modal-footer" style="margin:20px -24px -24px;"><button class="btn-secondary" onclick="closeModal()">Batal</button><button class="btn-primary" onclick='simpanHarga(${jsArg(b.KodeBarang)})'>Simpan Harga</button></div>`, { small: true });
+    <div class="modal-footer" style="margin:20px -24px -24px;"><button class="btn-secondary" onclick="closeModal()">Batal</button><button class="btn-primary" onclick="simpanHarga()">Simpan Harga</button></div>`, { small: true });
+  _hgBesar();
+  _hgBeda();
+  _contohHarga();
+}
+
+const _hgKode = () => $('hg_untuk') ? _hg.cakupan[$('hg_untuk').value].kode : [_hg.kode];
+/** Satuan besar milik barang yang tercakup; nama dan isi yang sama cukup diisi sekali. */
+function _hgBesar() {
+  const daftar = [];
+  _hgKode().forEach(k => (_orBarang(k).Kemasan || []).forEach(x => { if (!daftar.some(y => y.nama === x.nama && y.isi === x.isi)) daftar.push(x); }));
+  _hg.besar = daftar;
+  $('hg_besar').hidden = !daftar.length;
+  $('hg_besar').innerHTML = daftar.map((k, i) => `<label for="hg_b_${i}">Harga per ${escapeHtml(k.nama)} isi ${fmtNum(k.isi)} (kosong = isi × harga jual)</label><input type="number" id="hg_b_${i}" class="mb-2" min="0" value="${k.harga || ''}">`).join('');
+}
+function _hgBeda() {
+  if (!$('hg_beda')) return;
+  const h = _hgKode().map(k => Number(_orBarang(k).HargaJual) || 0), lo = Math.min(...h), hi = Math.max(...h);
+  $('hg_beda').textContent = lo === hi ? '' : 'Harganya sekarang berbeda (' + fmtRp(lo) + ' s/d ' + fmtRp(hi) + ') dan akan disamakan.';
+}
+/** Dari baris produk, isian mengikuti harga kelompok yang dipilih. */
+function _hgCakupan(isiUlang) {
+  if (isiUlang) {
+    const b = _orBarang(_hgKode()[0]);
+    $('hg_jual').value = b.HargaJual || ''; $('hg_promo').value = b.HargaPromo || ''; $('hg_mulai').value = b.PromoMulai || ''; $('hg_selesai').value = b.PromoSelesai || '';
+  }
+  _hgBesar();
+  _hgBeda();
   _contohHarga();
 }
 
 function _contohHarga() {
+  (_hg.besar || []).forEach((k, i) => { $('hg_b_' + i).placeholder = String(k.isi * (Number($('hg_jual').value) || 0)); });
   const n = Number($('hg_jual').value) || 0, p = Number($('hg_promo').value) || 0;
   $('hg_contoh').innerHTML = p && p >= n ? '<span class="or-awas">Harga promo harus lebih rendah dari harga jual.</span>'
     : p ? `Pembeli melihat <b>${fmtRp(p)}</b> <s>${fmtRp(n)}</s>, hemat ${Math.round((1 - p / n) * 100)}%. Harga ini juga terisi otomatis di form Penjualan selama promo.` : 'Harga ini tampil di toko online dan terisi otomatis di form Penjualan. Berlaku sampai Anda menggantinya.';
 }
 
-async function simpanHarga(kode) {
-  const b = _orBarang(kode), semua = $('hg_semua') && $('hg_semua').checked;
-  const target = semua ? anggotaProduk(b.Produk).map(x => x.KodeBarang) : kode;
-  const res = await api('updateHargaBarang', target, { hargaJual: Number($('hg_jual').value), hargaPromo: Number($('hg_promo').value) || 0, promoMulai: $('hg_mulai').value, promoSelesai: $('hg_selesai').value });
+async function simpanHarga() {
+  const target = _hgKode(), kemasan = _hg.besar.map((k, i) => ({ nama: k.nama, isi: k.isi, harga: Number($('hg_b_' + i).value) || 0 }));
+  const res = await api('updateHargaBarang', target, { hargaJual: Number($('hg_jual').value), hargaPromo: Number($('hg_promo').value) || 0, promoMulai: $('hg_mulai').value, promoSelesai: $('hg_selesai').value, kemasan: kemasan });
   showToast(res ? res.message : 'Error', res && res.success ? 'success' : 'danger');
   if (!res || !res.success) return;
-  const isi = list => (list || []).forEach(b => { if ([].concat(target).map(String).indexOf(String(b.KodeBarang)) !== -1) Object.assign(b, res.harga); });
+  const isi = list => (list || []).forEach(b => { if ([].concat(target).map(String).indexOf(String(b.KodeBarang)) !== -1) Object.assign(b, res.harga, (res.kemasan || {})[b.KodeBarang] ? { Kemasan: res.kemasan[b.KodeBarang] } : {}); });
   isi(state.barangCache);
   cachePatch(cacheKey('getBarang', []), v => isi(v.data));
   closeModal();

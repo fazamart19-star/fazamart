@@ -55,6 +55,9 @@ function updateHargaBarang(token, kodeBarang, data) {
     : (mulai && !_TGL_RE.test(mulai)) || (selesai && !_TGL_RE.test(selesai)) ? 'Tanggal promo tidak valid'
     : mulai && selesai && selesai < mulai ? 'Tanggal selesai promo lebih awal dari tanggal mulai' : '';
   if (salah) return { success: false, message: salah };
+  // Harga satuan besar: diterapkan ke barang yang punya satuan dengan nama & isi yang sama
+  const besar = Array.isArray(d.kemasan) ? d.kemasan.map(k => ({ nama: _rapikanNama((k || {}).nama).toLowerCase(), isi: Number((k || {}).isi), harga: Number((k || {}).harga) || 0 })) : [];
+  if (besar.some(k => !(k.harga >= 0) || !isFinite(k.harga))) return { success: false, message: 'Harga satuan besar tidak valid' };
 
   return _denganLock(() => {
     const sheet = getSheet(SHEETS.BARANG);
@@ -66,12 +69,19 @@ function updateHargaBarang(token, kodeBarang, data) {
     if (!kode.length || baris.indexOf(-1) !== -1) return { success: false, message: 'Barang tidak ditemukan' };
     const isi = { HargaJual: harga, HargaPromo: promo || '', PromoMulai: _teksSel(mulai), PromoSelesai: _teksSel(selesai) };
     baris.forEach(i => Object.keys(isi).forEach(k => sheet.getRange(i + 1, h.indexOf(k) + 1).setValue(isi[k])));
+    const iKms = h.indexOf('Kemasan'), kemasan = {};
+    if (besar.length && iKms >= 0) baris.forEach((i, n) => {
+      const lama = _bacaKemasan(values[i][iKms]);
+      if (!lama.length) return;
+      kemasan[kode[n]] = lama.map(k => { const b = besar.find(x => x.nama === k.nama.toLowerCase() && x.isi === k.isi); return b ? Object.assign({}, k, { harga: b.harga }) : k; });
+      sheet.getRange(i + 1, iKms + 1).setValue(_teksSel(JSON.stringify(kemasan[kode[n]])));
+    });
     _buangToko();
     const lama = k => baris.map(i => Number(values[i][h.indexOf(k)] || 0)).join('/');
     logActivity(auth.user.username, 'UPDATE_HARGA', (kode.join(', ') + ' ' + lama('HargaJual') + ' → ' + harga +
       ', promo ' + lama('HargaPromo') + ' → ' + promo + (promo ? ' (' + (mulai || '…') + ' s/d ' + (selesai || '…') + ')' : '')).slice(0, 500));
     return {
-      success: true, message: kode.length > 1 ? 'Harga ' + kode.length + ' varian tersimpan' : 'Harga tersimpan', kode: kode,
+      success: true, message: kode.length > 1 ? 'Harga ' + kode.length + ' varian tersimpan' : 'Harga tersimpan', kode: kode, kemasan: kemasan,
       harga: { HargaJual: harga, HargaPromo: promo, PromoMulai: mulai, PromoSelesai: selesai }
     };
   });
@@ -286,7 +296,8 @@ function _barangToko(orders) {
       stok: Math.max(0, _bulat2((stok[kode] || 0) - (dipesan[kode] || 0))),
       gambarUrl: gambarUrl_(b.Gambar, 500), deskripsi: String(b.Deskripsi || ''),
       sumberFoto: b.Gambar ? String(b.GambarSumber || '') : '',
-      produk: b.Varian ? String(b.Produk || '').trim() : '', varian: b.Produk ? String(b.Varian || '').trim() : ''
+      produk: b.Varian ? String(b.Produk || '').trim() : '', varian: b.Produk ? String(b.Varian || '').trim() : '',
+      atribut: b.Produk && b.Varian ? _bacaAtribut(b.Atribut) : []
     };
   });
   return hasil;

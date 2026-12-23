@@ -100,7 +100,15 @@ All functions exposed to the frontend are plain GAS global functions, called wit
 - `aturProduk` groups existing items, renames a product and releases variants. It never touches codes, lots or transactions.
 - The item code is built in the browser (`buatKodeBarang`) and sent with `otomatis: true`; the server only resolves clashes (`-2`, `-3`). A typed code that clashes is refused. Codes still present in `InventoryLot` are never reused, and `_kodeBermasalah` refuses codes Google Sheets would turn into a date or number (`MAR-1`, `1E5`, `0899`). Codes never change after creation.
 - `updateHargaBarang` accepts one code or an array (all variants). In Pembelian, choosing a product adds one row per variant (`_pbIsiProduk`); rows without a quantity are ignored on save.
-- `pages/toko.html` shows one card per product; the cart and orders stay per variant code.
+- `pages/toko.html` shows one card per product; the cart and orders stay per variant code. When all members share the same types it shows one chip row per type (`pilihJenis`) and disables combinations that don't exist.
+- **Variant types**: `Barang.Atribut` = ordered JSON `[["Ukuran","1 L"],["Kemasan","Pouch"]]` (max 3 types). `Varian` is the values joined by a space. Empty `Atribut` = plain-text variant (still valid; sent as `varian`, shown as one type called "Varian"). All members of a product must use the same types in the same order (`_jenisBeda`); mixed products are fixed through `aturProduk`. An old page that only sends a changed `varian` clears `Atribut`.
+- Type and value suggestions have no table of their own: `daftarJenis`/`daftarNilai` collect them from existing items. Spelling is compared with `_kunciNilai` (server) / `kunciNilai` (BarangUi), so "1 LITER" = "1L"; change both. The type-ahead input is `cbHtml` (`data-saran` = jenis | nilai | satuan).
+- `cakupanVarian` builds the "applies to" choices (this variant / all 1 L / all variants) for prices and for pack units.
+
+**Satuan besar (dus, renteng)**: `Barang.Kemasan` = JSON `[{"nama":"Dus","isi":12,"harga":210000}]` (max 3; `harga` 0 = isi × pcs price). **Stock, lots, qty and price are always in the smallest unit**, in sheets and in every API call; a transaction item only adds `satuanNama`/`satuanIsi`, stored in the detail columns `SatuanNama`/`SatuanIsi` (created on first use) for display and re-editing. `subTotal` from the form keeps amounts exact when the pack price doesn't divide evenly.
+- In the forms `pembelianItems`/`penjualanItems` also hold pcs; only the inputs convert (`itemQty`, `itemHarga`, `_tampilItem`, `ubahSatuan`). `hargaSatuan` picks the pack sale price, or the promo price when that is cheaper. Receipts use `teksQtyNota`/`hargaNota`.
+- In the per-variant purchase form the price is copied only between variants of the same size (`_grupHarga`).
+- Pack contents and pack prices must never be sent to the public shop.
 
 **Foto barang**: `Barang.Gambar` is a Drive file ID. "Lengkapi foto" in Daftar Barang (Admin) searches Open Food Facts from the browser (`cariFotoBarang`), and nothing is saved until the admin picks a photo. `Barang.GambarSumber` holds the product page URL (column created on first upload); it is validated server-side, cleared by a manual upload or delete, and `pages/toko.html` must show its credit (CC BY-SA 3.0).
 
@@ -151,7 +159,7 @@ Single-page application. Page state is a global `state` object; navigation calls
 Defined in `Setup.gs → initialSetup()`. Key sheets:
 
 - **Users**: Username, PasswordHash (SHA-256 + salt), NamaLengkap, Email, Role, Status, DibuatPada, Foto, NoHP, Sejak, NomorOwner, KodeOwner, TampilPublik
-- **Barang**: KodeBarang (PK), NamaBarang, Kategori, Satuan, HargaJual, StokMinimum, Status, DibuatPada, Gambar, Produk, Varian
+- **Barang**: KodeBarang (PK), NamaBarang, Kategori, Satuan, HargaJual, StokMinimum, Status, DibuatPada, Gambar, Produk, Varian, Atribut (JSON), Kemasan (JSON)
 - **Pembelian / Penjualan**: transaction headers with soft-delete columns (StatusRecord, DiubahOleh, DiubahPada, DihapusOleh, DihapusPada)
 - **InventoryLot**: IDLot, KodeBarang, QtyAwal, SisaQty, HargaBeli, IDPembelian, Status
 - **HutangPiutang / Angsuran**: tracks payables/receivables and installment payments

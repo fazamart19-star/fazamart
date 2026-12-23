@@ -302,8 +302,33 @@ function _validasiItems(items, hargaField, opts) {
     const harga = Number(it[hargaField]);
     if (!isFinite(harga) || harga < 0) return 'Harga tidak valid untuk ' + nama;
     if (it.subTotal != null && it.subTotal !== '' && !(Number(it.subTotal) >= 0)) return 'Subtotal tidak valid untuk ' + nama;
+    if (it.satuanIsi) {
+      const isi = Number(it.satuanIsi), besar = qty / isi * 100, sn = _rapikanNama(it.satuanNama);
+      if (!(isi >= 2) || Math.floor(isi) !== isi || !sn || sn.length > 20 || Math.abs(besar - Math.round(besar)) > 1e-6) return 'Satuan tidak valid untuk ' + nama;
+    }
   }
   return '';
+}
+
+/**
+ * Satuan besar (dus/renteng) di detail nota. Qty & harga yang disimpan SELALU per satuan terkecil;
+ * kolom SatuanNama + SatuanIsi hanya mencatat cara mengisinya, untuk tampilan dan edit ulang.
+ * Kolomnya dibuat saat pertama dipakai. Panggil sebelum ada tulisan; null = tidak ada item ber-dus.
+ */
+const DETAIL_KOLOM_SATUAN = ['SatuanNama', 'SatuanIsi'];
+function _kolomSatuan(sheet, items) {
+  if (!items.some(it => it.satuanIsi)) return null;
+  const judul = () => sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  let h = judul();
+  if (DETAIL_KOLOM_SATUAN.some(k => h.indexOf(k) === -1)) { _pastikanKolom(sheet, DETAIL_KOLOM_SATUAN); h = judul(); }
+  return { nama: h.indexOf('SatuanNama'), isi: h.indexOf('SatuanIsi') };
+}
+function _denganSatuan(baris, it, kol) {
+  if (!kol || !it.satuanIsi) return baris;
+  while (baris.length <= Math.max(kol.nama, kol.isi)) baris.push('');
+  baris[kol.nama] = _teksSel(_rapikanNama(it.satuanNama));
+  baris[kol.isi] = Number(it.satuanIsi);
+  return baris;
 }
 
 /** Subtotal satu item: pakai subTotal dari frontend bila ada (presisi), else qty × harga. */
@@ -627,7 +652,9 @@ function getBarang(token) {
     PreOrder: String(b.PreOrder || '') !== 'Tidak',
     GambarSumber: String(b.GambarSumber || ''),
     Produk: String(b.Produk || '').trim(),
-    Varian: String(b.Varian || '').trim()
+    Varian: String(b.Varian || '').trim(),
+    Atribut: _bacaAtribut(b.Atribut),
+    Kemasan: _bacaKemasan(b.Kemasan)
   }));
   const kodeCount = {};
   result.forEach(b => { kodeCount[b.KodeBarang] = (kodeCount[b.KodeBarang] || 0) + 1; });
@@ -640,8 +667,61 @@ function getBarang(token) {
 
 // ----- Varian: tiap varian = satu baris Barang biasa (kode, stok, harga, foto sendiri). Kolom
 // Produk & Varian hanya penanda kelompok; NamaBarang selalu nama lengkap (Produk + ' ' + Varian). -----
-const BARANG_KOLOM_VARIAN = ['Produk', 'Varian'];
-const MAKS_VARIAN = 60;
+// Atribut = isi Varian menurut jenisnya, JSON berurutan: [["Ukuran","1 L"],["Kemasan","Pouch"]]; kosong = varian teks biasa.
+// Kemasan = satuan besar, JSON: [{ nama: 'Dus', isi: 12, harga: 210000 }]; stok selalu dalam Satuan (terkecil).
+const BARANG_KOLOM_VARIAN = ['Produk', 'Varian', 'Atribut', 'Kemasan'];
+const MAKS_VARIAN = 60, MAKS_JENIS = 3, MAKS_KEMASAN = 3;
+
+/** Kunci pembanding nilai varian: "1 LITER Pouch", "1L pouch" → "1l pouch". Padanan di BarangUi.html (kunciNilai). */
+function _kunciNilai(teks) {
+  return _rapikanNama(teks).toLowerCase()
+    .replace(/(\d+(?:[.,]\d+)?)\s*(kilogram|kilo|kg|gram|gr|g|mililiter|ml|liter|ltr|lt|l)\b/g, (m, a, s) =>
+      a.replace(',', '.') + (s[0] === 'k' ? 'kg' : s[0] === 'g' ? 'g' : s[0] === 'm' ? 'ml' : 'l'));
+}
+
+function _bacaAtribut(v) {
+  const a = _jsonAman(v, []);
+  return Array.isArray(a) && a.every(x => Array.isArray(x) && x.length === 2) ? a.map(x => [String(x[0]), String(x[1])]) : [];
+}
+
+function _bacaKemasan(v) {
+  const a = _jsonAman(v, []);
+  return Array.isArray(a) ? a.filter(k => k && k.nama && Number(k.isi) >= 2).map(k => ({ nama: String(k.nama), isi: Number(k.isi), harga: Number(k.harga) || 0 })) : [];
+}
+
+/** Atribut kiriman frontend → { error } atau { atribut, varian, jenis }. */
+function _validasiAtribut(kiriman) {
+  if (!Array.isArray(kiriman) || !kiriman.length) return { error: 'Jenis varian belum diisi' };
+  if (kiriman.length > MAKS_JENIS) return { error: 'Maksimal ' + MAKS_JENIS + ' jenis varian per produk' };
+  const atribut = kiriman.map(x => [_rapikanNama((x || [])[0]), _rapikanNama((x || [])[1])]);
+  if (atribut.some(x => !x[0])) return { error: 'Nama jenis varian tidak boleh kosong' };
+  const kosong = atribut.find(x => !x[1]);
+  if (kosong) return { error: kosong[0] + ' tidak boleh kosong' };
+  if (atribut.some(x => x[0].length > 30 || x[1].length > 60)) return { error: 'Nama jenis atau isi varian terlalu panjang' };
+  const jenis = _kunciJenis(atribut);
+  if (new Set(atribut.map(x => x[0].toLowerCase())).size !== atribut.length) return { error: 'Jenis varian tercantum dua kali' };
+  return { atribut: atribut, varian: atribut.map(x => x[1]).join(' '), jenis: jenis };
+}
+const _kunciJenis = atribut => atribut.map(x => String(x[0]).toLowerCase()).join('|');
+
+/** Satuan besar kiriman frontend → { error } atau { teks } (JSON untuk sheet). */
+function _validasiKemasan(kiriman, satuan) {
+  if (!Array.isArray(kiriman)) return { error: 'Satuan besar tidak valid' };
+  if (kiriman.length > MAKS_KEMASAN) return { error: 'Maksimal ' + MAKS_KEMASAN + ' satuan besar per barang' };
+  const ada = {};
+  ada[_rapikanNama(satuan).toLowerCase()] = true;
+  const daftar = [];
+  for (const x of kiriman) {
+    const nama = _rapikanNama((x || {}).nama), isi = Number((x || {}).isi), harga = Number((x || {}).harga) || 0;
+    if (!nama || nama.length > 20) return { error: 'Nama satuan besar wajib diisi (maksimal 20 huruf)' };
+    if (ada[nama.toLowerCase()]) return { error: 'Satuan "' + nama + '" tercantum dua kali' };
+    if (!(isi >= 2) || isi > 100000 || Math.floor(isi) !== isi) return { error: 'Isi ' + nama + ' harus bilangan bulat, minimal 2' };
+    if (!(harga >= 0) || !isFinite(harga)) return { error: 'Harga per ' + nama + ' tidak valid' };
+    ada[nama.toLowerCase()] = true;
+    daftar.push({ nama: nama, isi: isi, harga: harga });
+  }
+  return { teks: daftar.length ? JSON.stringify(daftar) : '' };
+}
 
 const _BULAN_RE = /^(\d+[ .\/-]?)?(jan(uari|uary)?|feb(ruari|ruary)?|mar(et|ch)?|apr(il)?|may|mei|june?|juni|july?|juli|aug(ust)?|agt|agu(stus)?|sept?|september|o[ck]t(ober)?|nov(ember)?|de[cs](ember)?)([ .\/-]?\d+)*$/i;
 
@@ -659,7 +739,8 @@ function _kodeBermasalah(kode) {
 
 /**
  * Tambah satu barang, atau satu produk dengan beberapa varian sekaligus.
- * data.varian = [{ varian, kodeBarang, otomatis, hargaJual, stokMinimum }] bersama data.produk.
+ * data.varian = [{ varian | atribut, kodeBarang, otomatis, hargaJual, stokMinimum }] bersama data.produk.
+ * data.kemasan (opsional) = satuan besar, berlaku untuk semua baris.
  * otomatis = kode dibuat aplikasi: bila bentrok diberi akhiran -2, -3, … (kode ketikan ditolak).
  * Kode yang pernah punya stok (barangnya sudah dihapus) tidak dipakai lagi supaya riwayat tidak tercampur.
  */
@@ -675,15 +756,19 @@ function addBarang(token, data) {
   if (berVarian && d.varian.length > MAKS_VARIAN) return gagal('Maksimal ' + MAKS_VARIAN + ' varian sekali simpan');
   if (!satuan) return gagal('Satuan wajib diisi');
   const daftar = (berVarian ? d.varian : [d]).map(v => {
-    const o = v || {}, varian = berVarian ? _rapikanNama(o.varian) : '';
+    const o = v || {}, at = berVarian && o.atribut !== undefined ? _validasiAtribut(o.atribut) : null;
+    const varian = at ? at.varian || '' : berVarian ? _rapikanNama(o.varian) : '';
     return {
-      varian: varian, nama: berVarian ? _rapikanNama(produk + ' ' + varian) : _rapikanNama(o.namaBarang),
+      at: at, varian: varian, nama: berVarian ? _rapikanNama(produk + ' ' + varian) : _rapikanNama(o.namaBarang),
       kode: _rapikanNama(o.kodeBarang), otomatis: o.otomatis === true,
       harga: Number(o.hargaJual === undefined ? d.hargaJual : o.hargaJual) || 0,
       min: Number(o.stokMinimum === undefined ? d.stokMinimum : o.stokMinimum) || 0
     };
   });
+  const kemasan = d.kemasan === undefined ? { teks: '' } : _validasiKemasan(d.kemasan, satuan);
+  if (kemasan.error) return gagal(kemasan.error);
   for (const o of daftar) {
+    if (o.at && o.at.error) return gagal(o.at.error);
     if (berVarian && !o.varian) return gagal('Nama varian tidak boleh kosong');
     if (!o.kode || !o.nama) return gagal('Kode, nama, dan satuan wajib diisi');
     if (o.nama.length > 120) return gagal('Nama terlalu panjang: ' + o.nama);
@@ -702,6 +787,15 @@ function addBarang(token, data) {
     values.slice(1).forEach(v => { kodeAda[kecil(v[0])] = true; namaAda[_kunciNama(v[1])] = true; });
     getAllData(SHEETS.INVENTORY_LOT).forEach(l => { kodeLama[kecil(l.KodeBarang)] = true; });
 
+    if (berVarian) {
+      const lain = _anggotaLain(values, produk, []), salah = _jenisBeda(daftar.map(o => o.at), lain);
+      if (salah) return gagal(salah);
+      for (const o of daftar) {
+        const k = _kunciNilai(o.varian);
+        if (lain.varian[k]) return gagal('Varian "' + o.varian + '" sudah ada di ' + produk);
+        lain.varian[k] = true;
+      }
+    }
     for (const o of daftar) {
       if (namaAda[_kunciNama(o.nama)]) return gagal('Barang bernama "' + o.nama + '" sudah ada');
       namaAda[_kunciNama(o.nama)] = true;
@@ -718,7 +812,8 @@ function addBarang(token, data) {
         KodeBarang: _teksSel(o.kode), NamaBarang: _teksSel(o.nama), Kategori: _teksSel(kategori), Satuan: _teksSel(satuan),
         HargaJual: o.harga, StokMinimum: o.min, Status: 'Aktif', DibuatPada: sekarang, Deskripsi: _teksSel(d.deskripsi),
         TampilWeb: d.tampilWeb === false ? 'Tidak' : '', PreOrder: d.preOrder === false ? 'Tidak' : '',
-        Produk: _teksSel(produk), Varian: _teksSel(o.varian)
+        Produk: _teksSel(produk), Varian: _teksSel(o.varian),
+        Atribut: o.at ? _teksSel(JSON.stringify(o.at.atribut)) : '', Kemasan: _teksSel(kemasan.teks)
       };
       return h.map(k => isi[k] === undefined ? '' : isi[k]);
     }), values.length + 1);
@@ -731,9 +826,30 @@ function addBarang(token, data) {
   });
 }
 
+/** Anggota produk lain (baris di luar `kecuali`): { varian: {kunci: true}, jenis: [kunciJenis] }. */
+function _anggotaLain(values, produk, kecuali) {
+  const h = values[0], iP = h.indexOf('Produk'), iV = h.indexOf('Varian'), iA = h.indexOf('Atribut');
+  const kunci = _kunciNama(produk), hasil = { varian: {}, jenis: [] };
+  if (iP < 0 || !kunci) return hasil;
+  values.forEach((v, i) => {
+    if (!i || kecuali.indexOf(i) !== -1 || _kunciNama(v[iP]) !== kunci || !_rapikanNama(v[iV])) return;
+    hasil.varian[_kunciNilai(v[iV])] = true;
+    hasil.jenis.push(iA < 0 ? '' : _kunciJenis(_bacaAtribut(v[iA])));
+  });
+  return hasil;
+}
+
+/** Semua varian satu produk harus memakai jenis yang sama dengan urutan yang sama. '' = seragam. */
+function _jenisBeda(baru, lain) {
+  const jenis = baru.map(a => a ? a.jenis : '');
+  if (!jenis.some(Boolean)) return '';  // varian teks biasa (termasuk dari halaman versi lama)
+  return jenis.concat(lain.jenis).some(j => j !== jenis[0])
+    ? 'Jenis varian harus sama untuk semua varian produk ini. Samakan dulu lewat tombol ✎ di baris produknya.' : '';
+}
+
 /**
  * Kelompokkan barang menjadi satu produk, ganti nama/kategori/satuan produk, atau lepas varian.
- * data = { produk, kategori?, satuan?, anggota: [{ kode, varian }], lepas: [kode] }
+ * data = { produk, kategori?, satuan?, anggota: [{ kode, varian | atribut }], lepas: [kode] }
  * Hanya mengubah nama & penanda; kode, stok, harga, dan riwayat transaksi tidak tersentuh.
  */
 function aturProduk(token, data) {
@@ -741,11 +857,16 @@ function aturProduk(token, data) {
   if (!auth.ok) return { success: false, message: auth.error };
   const d = data || {}, gagal = m => ({ success: false, message: m });
   const produk = _rapikanNama(d.produk), kunci = _kunciNama(produk);
-  const anggota = (Array.isArray(d.anggota) ? d.anggota : []).map(a => ({ kode: String((a || {}).kode).trim(), varian: _rapikanNama((a || {}).varian) }));
+  const anggota = (Array.isArray(d.anggota) ? d.anggota : []).map(a => {
+    const at = (a || {}).atribut !== undefined ? _validasiAtribut(a.atribut) : null;
+    return { kode: String((a || {}).kode).trim(), at: at, varian: at ? at.varian || '' : _rapikanNama((a || {}).varian) };
+  });
   const lepas = (Array.isArray(d.lepas) ? d.lepas : []).map(k => String(k).trim());
   if (!anggota.length && !lepas.length) return gagal('Pilih barangnya dulu');
   if (anggota.length > MAKS_VARIAN) return gagal('Maksimal ' + MAKS_VARIAN + ' varian per produk');
   if (anggota.length && !kunci) return gagal('Nama produk wajib diisi');
+  const salahAt = anggota.find(a => a.at && a.at.error);
+  if (salahAt) return gagal(salahAt.kode + ': ' + salahAt.at.error);
   if (anggota.some(a => !a.varian)) return gagal('Nama varian tidak boleh kosong');
   if (anggota.some(a => (produk + ' ' + a.varian).length > 120)) return gagal('Nama produk dan varian terlalu panjang');
 
@@ -761,15 +882,17 @@ function aturProduk(token, data) {
     if (new Set(semua).size !== semua.length) return gagal('Ada barang yang dipilih dua kali');
 
     // Nama varian & nama lengkap harus unik, termasuk terhadap barang yang tidak ikut diubah
-    const ikut = {}, varianAda = {}, namaAda = {};
+    const ikut = {}, namaAda = {};
     anggota.forEach(a => { ikut[baris[a.kode]] = true; });
     values.forEach((v, i) => {
       if (!i || ikut[i]) return;
       namaAda[_kunciNama(v[kol('NamaBarang')])] = true;
-      if (kunci && _kunciNama(v[kol('Produk')]) === kunci && lepas.indexOf(String(v[0]).trim()) === -1) varianAda[_kunciNama(v[kol('Varian')])] = true;
     });
+    const lain = _anggotaLain(values, produk, semua.map(k => baris[k])), varianAda = lain.varian;
+    const beda = _jenisBeda(anggota.map(a => a.at), lain);
+    if (beda) return gagal(beda);
     for (const a of anggota) {
-      const kv = _rapikanNama(a.varian).toLowerCase(), kn = _kunciNama(produk + ' ' + a.varian);
+      const kv = _kunciNilai(a.varian), kn = _kunciNama(produk + ' ' + a.varian);
       if (varianAda[kv]) return gagal('Varian "' + a.varian + '" tercantum dua kali di ' + produk);
       if (namaAda[kn]) return gagal('Barang bernama "' + produk + ' ' + a.varian + '" sudah ada');
       varianAda[kv] = namaAda[kn] = true;
@@ -778,9 +901,10 @@ function aturProduk(token, data) {
     const tulis = (kode, isi) => Object.keys(isi).forEach(k => sheet.getRange(baris[kode] + 1, kol(k) + 1).setValue(isi[k]));
     const kategori = _rapikanNama(d.kategori), satuan = _rapikanNama(d.satuan);
     anggota.forEach(a => tulis(a.kode, Object.assign(
-      { NamaBarang: _teksSel(produk + ' ' + a.varian), Produk: _teksSel(produk), Varian: _teksSel(a.varian) },
+      { NamaBarang: _teksSel(produk + ' ' + a.varian), Produk: _teksSel(produk), Varian: _teksSel(a.varian),
+        Atribut: a.at ? _teksSel(JSON.stringify(a.at.atribut)) : '' },
       kategori ? { Kategori: _teksSel(kategori) } : {}, satuan ? { Satuan: _teksSel(satuan) } : {})));
-    lepas.forEach(k => tulis(k, { Produk: '', Varian: '' }));
+    lepas.forEach(k => tulis(k, { Produk: '', Varian: '', Atribut: '' }));
     _buangKonfigPoin();
     logActivity(auth.user.username, 'ATUR_PRODUK', (produk + ': ' + anggota.map(a => a.kode).join(', ') + (lepas.length ? ' | dilepas: ' + lepas.join(', ') : '')).slice(0, 500));
     return { success: true, message: anggota.length ? produk + ': ' + anggota.length + ' varian tersimpan' : 'Varian dilepas dari kelompoknya' };
@@ -791,8 +915,14 @@ function updateBarang(token, kodeBarang, data) {
   const auth = checkAuth(token, 'Admin');
   if (!auth.ok) return { success: false, message: auth.error };
 
+  const at = data.atribut !== undefined ? _validasiAtribut(data.atribut) : null;
+  if (at && at.error) return { success: false, message: at.error };
+  const kemasan = data.kemasan === undefined ? null : _validasiKemasan(data.kemasan, data.satuan);
+  if (kemasan && kemasan.error) return { success: false, message: kemasan.error };
+
   const sheet = getSheet(SHEETS.BARANG);
   if (data.deskripsi !== undefined) _pastikanKolom(sheet, BARANG_KOLOM_WEB);
+  if (at || kemasan) _pastikanKolom(sheet, BARANG_KOLOM_VARIAN);
   const values = sheet.getDataRange().getValues();
   const headers = values[0];
 
@@ -804,10 +934,17 @@ function updateBarang(token, kodeBarang, data) {
       if (produk) {
         // Halaman versi lama tidak mengirim varian: ambil dari sisa nama, atau lepas dari produk
         const baru = _rapikanNama(nama), depan = produk.toLowerCase() + ' ';
-        const varian = data.varian !== undefined ? _rapikanNama(data.varian) : baru.toLowerCase().indexOf(depan) === 0 ? baru.slice(depan.length) : '';
+        const varian = at ? at.varian : data.varian !== undefined ? _rapikanNama(data.varian) : baru.toLowerCase().indexOf(depan) === 0 ? baru.slice(depan.length) : '';
         if (data.varian !== undefined && !varian) return { success: false, message: 'Nama varian tidak boleh kosong' };
-        if (varian) nama = produk + ' ' + varian;
-        tanda = { Produk: varian ? undefined : '', Varian: _teksSel(varian) };
+        const kunciBaru = _kunciNilai(varian), sama = kunciBaru === _kunciNilai(values[i][headers.indexOf('Varian')]);
+        if (varian) {
+          nama = produk + ' ' + varian;
+          const lain = _anggotaLain(values, produk, [i]), beda = _jenisBeda([at], lain);
+          if (beda) return { success: false, message: beda };
+          if (!sama && lain.varian[kunciBaru]) return { success: false, message: 'Varian "' + varian + '" sudah ada di ' + produk };
+        }
+        tanda = { Produk: varian ? undefined : '', Varian: _teksSel(varian),
+          Atribut: at ? _teksSel(JSON.stringify(at.atribut)) : sama ? undefined : '' };
       }
       if (!_rapikanNama(nama)) return { success: false, message: 'Nama barang wajib diisi' };
       if (_kunciNama(nama) !== _kunciNama(values[i][1]) && values.some((v, n) => n > 0 && n !== i && _kunciNama(v[1]) === _kunciNama(nama))) {
@@ -817,6 +954,8 @@ function updateBarang(token, kodeBarang, data) {
         NamaBarang: _teksSel(_rapikanNama(nama)),
         Produk: tanda.Produk,
         Varian: tanda.Varian,
+        Atribut: tanda.Atribut,
+        Kemasan: kemasan ? _teksSel(kemasan.teks) : undefined,
         Kategori: data.kategori,
         Satuan: data.satuan,
         HargaJual: Number(data.hargaJual) || 0,
@@ -830,6 +969,14 @@ function updateBarang(token, kodeBarang, data) {
         const idx = headers.indexOf(key);
         if (idx >= 0 && updates[key] !== undefined) {
           sheet.getRange(i + 1, idx + 1).setValue(updates[key]);
+        }
+      });
+      // Satuan besar bisa diterapkan juga ke varian lain dari produk yang sama
+      const untuk = kemasan && Array.isArray(data.kemasanUntuk) ? data.kemasanUntuk.map(k => String(k).trim()) : [];
+      const iP = headers.indexOf('Produk'), kP = iP < 0 ? '' : _kunciNama(values[i][iP]);
+      if (untuk.length && kP) values.forEach((v, n) => {
+        if (n && n !== i && _kunciNama(v[iP]) === kP && untuk.indexOf(String(v[0]).trim()) !== -1) {
+          sheet.getRange(n + 1, headers.indexOf('Kemasan') + 1).setValue(_teksSel(kemasan.teks));
         }
       });
       _buangKonfigPoin();
@@ -1042,6 +1189,7 @@ function addPembelian(token, data) {
     const detailStart = detailSheet.getLastRow() + 1;
     const lotStart = lotSheet.getLastRow() + 1;
     const hpStart = sisa > 0 ? hpSheet.getLastRow() + 1 : 0;
+    const kolSatuan = _kolomSatuan(detailSheet, items);
 
     // Header pembelian (dengan kolom status soft-delete) — urutan kolom = Setup.gs → Pembelian
     const header = {
@@ -1062,10 +1210,10 @@ function addPembelian(token, data) {
     const detailRows = [], lotRows = [];
     items.forEach((it, idx) => {
       const subTotalItem = _subTotalItem(it, 'hargaBeli');
-      detailRows.push([
+      detailRows.push(_denganSatuan([
         idPembelian, idx + 1, it.kodeBarang, it.namaBarang,
         Number(it.qty), Number(it.hargaBeli), subTotalItem
-      ]);
+      ], it, kolSatuan));
       // Lot baru untuk FIFO
       const idLot = 'LOT-' + lotStamp + '-' + _rnd3() + '-' + idx;
       lotRows.push([
@@ -1163,7 +1311,9 @@ function getPembelianDetail(token, idPembelian) {
       NamaBarang: String(d.NamaBarang || ''),
       Qty: Number(d.Qty || 0),
       HargaBeli: Number(d.HargaBeli || 0),
-      SubTotal: Number(d.SubTotal || 0)
+      SubTotal: Number(d.SubTotal || 0),
+      SatuanNama: String(d.SatuanNama || ''),
+      SatuanIsi: Number(d.SatuanIsi || 0)
     }));
     return { success: true, header: safeHeader, detail: safeDetail };
   } catch (e) {
@@ -1285,6 +1435,7 @@ function addPenjualan(token, data) {
     // flush di tengah proses. Dengan ini semua tulisan ter-buffer dan dikirim sekali di akhir.
     const detailSheet = getSheet(SHEETS.PENJUALAN_DETAIL);
     const hpSheet = getSheet(SHEETS.HUTANG_PIUTANG);
+    const kolSatuan = _kolomSatuan(detailSheet, items);
     const detailStartRow = detailSheet.getLastRow() + 1;
     const headerStartRow = headerSheet.getLastRow() + 1;
     const hpStartRow = hpSheet.getLastRow() + 1;
@@ -1345,12 +1496,13 @@ function addPenjualan(token, data) {
     const detail = itemsWithHPP.map((it, idx) => ({
       IDPenjualan: idPenjualan, NoUrut: idx + 1, KodeBarang: it.kodeBarang, NamaBarang: it.namaBarang,
       Qty: Number(it.qty), HargaJual: Number(it.hargaJual), SubTotal: it.subTotalItem,
-      HPP: it.hpp, Laba: it.subTotalItem - it.hpp, LotsUsed: it.lotsUsed
+      HPP: it.hpp, Laba: it.subTotalItem - it.hpp, LotsUsed: it.lotsUsed,
+      SatuanNama: it.satuanIsi ? _rapikanNama(it.satuanNama) : '', SatuanIsi: Number(it.satuanIsi) || 0
     }));
-    _appendRows(detailSheet, detail.map(d => [
+    _appendRows(detailSheet, detail.map((d, i) => _denganSatuan([
       d.IDPenjualan, d.NoUrut, d.KodeBarang, d.NamaBarang, d.Qty, d.HargaJual,
       d.SubTotal, d.HPP, d.Laba, d.LotsUsed
-    ]), detailStartRow);
+    ], itemsWithHPP[i], kolSatuan)), detailStartRow);
 
     // Update lot (FIFO)
     fifo.tulis();
@@ -1489,7 +1641,9 @@ function _resiPenjualan(header, detail) {
     SubTotal: Number(d.SubTotal || 0),
     HPP: Number(d.HPP || 0),
     Laba: Number(d.Laba || 0),
-    LotsUsed: String(d.LotsUsed || '')
+    LotsUsed: String(d.LotsUsed || ''),
+    SatuanNama: String(d.SatuanNama || ''),
+    SatuanIsi: Number(d.SatuanIsi || 0)
   }));
   return { header: safeHeader, detail: safeDetail };
 }
@@ -3374,6 +3528,7 @@ function updatePembelian(token, idPembelian, data) {
 
     // ROLLBACK: hapus detail lama (hard-delete row, karena akan di-reinsert)
     const detailSheet = getSheet(SHEETS.PEMBELIAN_DETAIL);
+    const kolSatuan = _kolomSatuan(detailSheet, items);
     const detailData = detailSheet.getDataRange().getValues();
     const detailHeaders = detailData[0];
     const detailPbIdx = detailHeaders.indexOf('IDPembelian');
@@ -3437,7 +3592,7 @@ function updatePembelian(token, idPembelian, data) {
       const qty = Number(it.qty);
       const hargaBeli = Number(it.hargaBeli);
       const subTotalItem = _subTotalItem(it, 'hargaBeli');
-      detailRows.push([id, idx + 1, it.kodeBarang, it.namaBarang, qty, hargaBeli, subTotalItem]);
+      detailRows.push(_denganSatuan([id, idx + 1, it.kodeBarang, it.namaBarang, qty, hargaBeli, subTotalItem], it, kolSatuan));
       const idLot = 'LOT-' + lotStamp + '-' + _rnd3() + '-' + idx + '-E';
       lotRows.push([idLot, it.kodeBarang, it.namaBarang, tgl, qty, qty, hargaBeli, id, 'Aktif']);
     });
@@ -3651,6 +3806,7 @@ function updatePenjualan(token, idPenjualan, data) {
 
     // Hapus detail lama
     const detailSheet = getSheet(SHEETS.PENJUALAN_DETAIL);
+    const kolSatuan = _kolomSatuan(detailSheet, items);
     const detailData = detailSheet.getDataRange().getValues();
     const detailHeaders = detailData[0];
     const detailPjIdx = detailHeaders.indexOf('IDPenjualan');
@@ -3674,8 +3830,8 @@ function updatePenjualan(token, idPenjualan, data) {
     const detailRows = fifo.items.map((it, i) => {
       subtotal += it.subTotalItem;
       totalHPP += it.hpp;
-      return [id, i + 1, it.kodeBarang, it.namaBarang, Number(it.qty), Number(it.hargaJual),
-        it.subTotalItem, it.hpp, it.subTotalItem - it.hpp, it.lotsUsed];
+      return _denganSatuan([id, i + 1, it.kodeBarang, it.namaBarang, Number(it.qty), Number(it.hargaJual),
+        it.subTotalItem, it.hpp, it.subTotalItem - it.hpp, it.lotsUsed], it, kolSatuan);
     });
 
     const biaya = Number(biayaLain) || 0;
