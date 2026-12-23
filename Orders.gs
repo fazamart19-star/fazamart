@@ -283,7 +283,8 @@ function _barangToko(orders) {
       harga: harga, coret: harga < normal ? normal : 0, preOrder: String(b.PreOrder || '') !== 'Tidak',
       promoSampai: harga < normal && b.PromoSelesai ? formatDate(b.PromoSelesai) : '',
       stok: Math.max(0, _bulat2((stok[kode] || 0) - (dipesan[kode] || 0))),
-      gambarUrl: gambarUrl_(b.Gambar, 500), deskripsi: String(b.Deskripsi || '')
+      gambarUrl: gambarUrl_(b.Gambar, 500), deskripsi: String(b.Deskripsi || ''),
+      sumberFoto: b.Gambar ? String(b.GambarSumber || '') : ''
     };
   });
   return hasil;

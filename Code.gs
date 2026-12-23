@@ -624,7 +624,8 @@ function getBarang(token) {
     PromoSelesai: b.PromoSelesai ? formatDate(b.PromoSelesai) : '',
     Deskripsi: String(b.Deskripsi || ''),
     TampilWeb: String(b.TampilWeb || '') !== 'Tidak',
-    PreOrder: String(b.PreOrder || '') !== 'Tidak'
+    PreOrder: String(b.PreOrder || '') !== 'Tidak',
+    GambarSumber: String(b.GambarSumber || '')
   }));
   const kodeCount = {};
   result.forEach(b => { kodeCount[b.KodeBarang] = (kodeCount[b.KodeBarang] || 0) + 1; });
@@ -771,14 +772,21 @@ function trashGambarFile_(fileId) {
  * Upload foto produk (base64 JPEG/PNG/WebP, sudah dikecilkan di browser).
  * Menyimpan ID file Drive ke kolom Gambar di sheet Barang.
  */
-function uploadGambarBarang(token, kodeBarang, base64Data, mimeType) {
+function uploadGambarBarang(token, kodeBarang, base64Data, mimeType, sumber) {
   const auth = checkAuth(token, 'Admin');
   if (!auth.ok) return { success: false, message: auth.error };
 
   const invalid = validateImageUpload_(base64Data, mimeType);
   if (invalid) return { success: false, message: invalid };
 
+  // Sumber hanya untuk foto dari Open Food Facts (lisensinya wajib mencantumkan asal).
+  const asal = String(sumber || '');
+  if (asal && !/^https:\/\/world\.openfoodfacts\.org\/product\/\d+$/.test(asal)) {
+    return { success: false, message: 'Sumber foto tidak dikenali' };
+  }
+
   const sheet = getSheet(SHEETS.BARANG);
+  _pastikanKolom(sheet, ['GambarSumber']);
   const values = sheet.getDataRange().getValues();
   const headers = values[0];
   const gIdx = headers.indexOf('Gambar');
@@ -793,7 +801,9 @@ function uploadGambarBarang(token, kodeBarang, base64Data, mimeType) {
 
     const oldId = values[i][gIdx];
     sheet.getRange(i + 1, gIdx + 1).setValue(file.getId());
+    sheet.getRange(i + 1, headers.indexOf('GambarSumber') + 1).setValue(asal);
     if (oldId) trashGambarFile_(oldId);
+    _buangToko();
 
     logActivity(auth.user.username, 'UPLOAD_GAMBAR_BARANG', kodeBarang);
     return { success: true, message: 'Foto produk tersimpan', id: file.getId() };
@@ -813,6 +823,9 @@ function hapusGambarBarang(token, kodeBarang) {
     if (String(values[i][0]) === String(kodeBarang)) {
       if (values[i][gIdx]) trashGambarFile_(values[i][gIdx]);
       sheet.getRange(i + 1, gIdx + 1).setValue('');
+      const sIdx = values[0].indexOf('GambarSumber');
+      if (sIdx >= 0) sheet.getRange(i + 1, sIdx + 1).setValue('');
+      _buangToko();
       logActivity(auth.user.username, 'HAPUS_GAMBAR_BARANG', kodeBarang);
       return { success: true, message: 'Foto produk dihapus' };
     }

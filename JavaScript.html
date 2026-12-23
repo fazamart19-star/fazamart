@@ -1792,7 +1792,7 @@ async function renderBarang() {
   $('pageContent').innerHTML = `
     <div class="filter-bar">
       <input type="text" id="barangSearch" class="search-input" placeholder="Cari nama atau kode barang..." oninput="filterBarang()">
-      ${isAdmin ? '<button class="btn-primary" onclick="showAddBarangModal()">+ Tambah Barang</button>' : ''}
+      ${isAdmin ? '<button class="btn-secondary" id="flBtn" onclick="bukaLengkapiFoto()" hidden></button><button class="btn-primary" onclick="showAddBarangModal()">+ Tambah Barang</button>' : ''}
     </div>
     <div id="barangBody"></div>
   `;
@@ -1806,7 +1806,8 @@ async function loadBarang() {
     return;
   }
   setBarangCache(res.data);
-  renderBarangTable(res.data);
+  filterBarang();
+  tombolFotoKurang();
   });
 }
 
@@ -2026,6 +2027,119 @@ async function saveBarang(isEdit) {
 function editBarang(kode) {
   const b = state.barangCache.find(x => x.KodeBarang === kode);
   if (b) showAddBarangModal(b);
+}
+
+// ----- Lengkapi foto barang dari Open Food Facts (lisensi CC BY-SA 3.0) -----
+const OFF_CARI = 'https://search.openfoodfacts.org/search?page_size=12&fields=code,product_name,brands,image_front_url&q=';
+let _fl = null;  // { antre: [kode], i, tersimpan, urut, hasil: [] }
+
+const _barangTanpaFoto = () => (state.barangCache || []).filter(b => b.Status === 'Aktif' && !b.GambarUrl);
+
+function tombolFotoKurang() {
+  const t = $('flBtn');
+  if (!t) return;
+  const n = _barangTanpaFoto().length;
+  t.hidden = !n;
+  t.textContent = 'Lengkapi foto (' + n + ' belum ada)';
+}
+
+function bukaLengkapiFoto() {
+  _fl = { antre: _barangTanpaFoto().map(b => b.KodeBarang), i: 0, tersimpan: 0, urut: 0, hasil: [] };
+  tampilFotoBarang();
+}
+
+const _flBarang = () => state.barangCache.find(b => b.KodeBarang === _fl.antre[_fl.i]);
+
+function tampilFotoBarang() {
+  while (_fl.i < _fl.antre.length && !_flBarang()) _fl.i++;
+  if (_fl.i >= _fl.antre.length) {
+    openModal('Lengkapi foto', `<p>Selesai. ${_fl.tersimpan} foto tersimpan.</p>
+      <div class="modal-footer" style="margin:20px -24px -24px;"><button class="btn-primary" onclick="closeModal()">Tutup</button></div>`, { small: true });
+    return;
+  }
+  const b = _flBarang();
+  openModal(`Lengkapi foto (${_fl.i + 1} dari ${_fl.antre.length})`, `
+    <div class="fl-nama">${escapeHtml(b.NamaBarang)}<small>${escapeHtml(b.KodeBarang)} · ${escapeHtml(b.Kategori || '')}</small></div>
+    <form class="fl-cari" onsubmit="event.preventDefault(); cariFotoBarang()">
+      <input type="text" id="flKata" value="${escapeHtml(b.NamaBarang)}" aria-label="Kata cari">
+      <button type="submit" class="btn-secondary">Cari</button>
+    </form>
+    <div id="flHasil" aria-live="polite"></div>
+    <p class="text-xs text-muted mt-2">Foto dari Open Food Facts (CC BY-SA 3.0). Periksa merek dan ukurannya sebelum memilih.</p>
+    <input type="file" id="flFile" accept="image/*" hidden onchange="unggahFotoSendiri(this)">
+    <div class="modal-footer" style="margin:20px -24px -24px;">
+      <button class="btn-secondary" onclick="$('flFile').click()">Unggah foto sendiri</button>
+      <button class="btn-primary" onclick="lewatiFoto()">Lewati</button>
+    </div>`, { small: true });
+  cariFotoBarang();
+}
+
+function lewatiFoto() { _fl.i++; tampilFotoBarang(); }
+
+async function _cariOff(kata) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 15000);
+  try {
+    const r = await fetch(OFF_CARI + encodeURIComponent(kata), { signal: c.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return ((await r.json()).hits || []).filter(h => h.image_front_url && /^\d+$/.test(h.code));
+  } finally { clearTimeout(t); }
+}
+
+async function cariFotoBarang() {
+  const kata = $('flKata').value.trim(), urut = ++_fl.urut;
+  const box = () => urut === _fl.urut && $('flHasil');  // hasil pencarian lama diabaikan
+  if (!kata) return;
+  box().innerHTML = '<div class="fl-pesan">Mencari…</div>';
+  try {
+    let hasil = await _cariOff(kata);
+    // Ukuran dan kemasan sering membuat hasil kosong
+    const pendek = kata.replace(/\b\d+([.,]\d+)?\s*(kg|gr|g|ml|l|ltr|liter)\b|\b(pouch|botol|kaleng|sachet|galon|bantal|pcs|isi)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    if (!hasil.length && pendek && pendek !== kata) hasil = await _cariOff(pendek);
+    if (!box()) return;
+    _fl.hasil = hasil;
+    box().innerHTML = hasil.length ? '<div class="fl-kisi">' + hasil.map((h, i) => {
+      const merek = [].concat(h.brands || []).join(', ').replace(/\b\w\w:/g, '').replace(/-/g, ' ');
+      return `<button type="button" class="fl-pilih" onclick="pilihFotoOff(${i})">
+        <img src="${escapeHtml(h.image_front_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">
+        <span>${escapeHtml(h.product_name || 'Tanpa nama')}<small>${escapeHtml(merek)}</small></span></button>`;
+    }).join('') + '</div>' : '<div class="fl-pesan">Tidak ditemukan. Coba kata lain, unggah foto sendiri, atau lewati.</div>';
+  } catch (e) {
+    if (box()) box().innerHTML = '<div class="fl-pesan">Pencarian gagal. Periksa internet, lalu tekan Cari lagi.</div>';
+  }
+}
+
+async function pilihFotoOff(i) {
+  const h = _fl.hasil[i];
+  await _simpanFotoLengkap(async () => {
+    const r = await fetch(h.image_front_url);
+    if (!r.ok) throw new Error('Gambar tidak bisa diambil');
+    return gambarUnggah(await r.blob(), 800);
+  }, 'https://world.openfoodfacts.org/product/' + h.code);
+}
+
+async function unggahFotoSendiri(input) {
+  const f = input.files && input.files[0];
+  input.value = '';
+  if (f) await _simpanFotoLengkap(() => gambarUnggah(f, 800), '');
+}
+
+async function _simpanFotoLengkap(ambil, sumber) {
+  const fl = _fl, b = _flBarang();
+  if (!b || fl.sibuk) return;
+  fl.sibuk = true;
+  try {
+    const url = await ambil();
+    const res = await api('uploadGambarBarang', b.KodeBarang, url.split(',')[1], 'image/jpeg', sumber);
+    if (!res || !res.success) { showToast(res ? res.message : 'Error', 'danger'); return; }
+    b.GambarUrl = url;  // langsung tampil; URL Drive menyusul saat daftar disegarkan
+    b.GambarSumber = sumber;
+    fl.tersimpan++;
+    if ($('barangBody')) filterBarang();
+    tombolFotoKurang();
+    if ($('flHasil') && _fl === fl && _flBarang() === b) lewatiFoto();  // modal belum ditutup
+  } catch (e) {
+    showToast(apiErrorMessage(e, 'Foto gagal disimpan'), 'danger');
+  } finally { fl.sibuk = false; }
 }
 
 async function deleteBarangConfirm(kode, nama) {

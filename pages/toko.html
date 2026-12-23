@@ -295,11 +295,13 @@
     $('daftar').innerHTML = html;
   }
 
+  // Lisensi foto mewajibkan asalnya dicantumkan
+  const kreditFoto = b => /^https:\/\/world\.openfoodfacts\.org\/product\/\d+$/.test(b.sumberFoto || '') ? '<p class="muted" style="font-size:.75rem">Foto: <a href="' + esc(b.sumberFoto) + '" target="_blank" rel="noopener">Open Food Facts</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC BY-SA 3.0</a>), diperkecil</p>' : '';
   function bukaDetail(kode) {
     const b = peta[kode], d = $('detail');
     if (!b) return;
     d.innerHTML = '<button class="x" data-tutup aria-label="Tutup">' + IKON.x + '</button><div class="gulir">' + gambar(Object.assign({}, b, { gambarUrl: b.gambarUrl.replace(/sz=w\d+$/, 'sz=w800') })) + labelDiskon(b) + '<div class="isi"><div class="muted">' + esc(b.kategori) + '</div><h2 id="detailJudul">' + esc(b.nama) + '</h2>' + teksHarga(b) +
-      '<div class="muted" style="margin-top:4px">' + (b.stok > 0 ? 'Stok ' + angka(b.stok) + ' ' + esc(b.satuan) + (b.preOrder ? ' · lebih dari itu jadi pre order' : '') : b.preOrder ? 'Stok sedang habis · bisa pre order' : 'Stok sedang habis') + (b.promoSampai ? ' · harga promo sampai ' + F.tgl(b.promoSampai) : '') + '</div>' + (b.deskripsi ? '<p>' + esc(b.deskripsi) + '</p>' : '') +
+      '<div class="muted" style="margin-top:4px">' + (b.stok > 0 ? 'Stok ' + angka(b.stok) + ' ' + esc(b.satuan) + (b.preOrder ? ' · lebih dari itu jadi pre order' : '') : b.preOrder ? 'Stok sedang habis · bisa pre order' : 'Stok sedang habis') + (b.promoSampai ? ' · harga promo sampai ' + F.tgl(b.promoSampai) : '') + '</div>' + (b.deskripsi ? '<p>' + esc(b.deskripsi) + '</p>' : '') + kreditFoto(b) +
       promoPoin(b).map(p => '<div class="poin" style="margin:14px 0 0">' + IKON.bintang + '<div><b>' + esc(p.nama) + '</b>' + esc(F.promo(p)) + '.</div></div>').join('') + '</div></div>' +
       (buka() && bisaPesan(b) ? '<div class="kaki" data-kaki="' + esc(b.kode) + '">' + kakiDetail(b) + '</div>' : '');
     if (!d.open) d.showModal();
