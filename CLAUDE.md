@@ -34,7 +34,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Deployment Workflow
 
-**Backend**: `push.bat` (`clasp push -f`, files whitelisted in `.claspignore` — add new `.gs`/`.html` there), then Apps Script → Deploy → Manage deployments → Edit → New version → Deploy. Keep the same deployment so the `/exec` URL never changes.
+**Backend**: `deploy.bat` pushes (`clasp push -f`, files whitelisted in `.claspignore` — add new `.gs`/`.html` there) and publishes a new version on the deployment named in `pages.config.json` (`clasp update-deployment`), then checks `?health=1`. Keep the same deployment so the `/exec` URL never changes. `push.bat` only uploads; publish by hand via Apps Script → Deploy → Manage deployments → Edit → New version.
 
 **Frontend**: `simpan.bat` (commit + push to `main`) → GitHub Actions builds and deploys Pages. `deploy-ulang.bat` re-triggers without code changes. The `/exec` URL lives only in `pages.config.json` (`apiUrl`); the build fails if it is empty or not a `/exec` URL. Local build: `node tools/build-pages.js` (env `FM_API_URL` overrides the config).
 
