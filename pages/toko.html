@@ -93,6 +93,8 @@
     .stok { font-size: 12.5px; color: var(--muted); } .stok.tipis { color: #a23b06; font-weight: 700; }
     .brg.habis .gbr img, .brg.habis .gbr svg { opacity: .4; } .brg.habis .harga { color: var(--muted); }
     .tambah { position: relative; z-index: 1; width: 42px; height: 42px; border-radius: 14px; background: var(--brand); color: #fff; display: grid; place-items: center; flex: none; }
+    .pilih { min-height: 38px; padding: 0 15px; border-radius: 14px; background: #fff1e8; color: #a23b06; font-weight: 700; font-size: 13.5px; display: grid; place-items: center; flex: none; }
+    .varian { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 12px; } .varian .chip { white-space: normal; text-align: left; padding: 7px 14px; } .varian .chip small { margin-left: 6px; font-weight: 500; opacity: .75; } .varian .kosongkan { color: var(--muted); }
     .tambah:hover { background: #d95513; } .tambah svg { width: 20px; height: 20px; stroke-width: 2.6; }
     .jml { position: relative; z-index: 1; display: inline-flex; align-items: center; background: #f0f3f9; border-radius: 14px; }
     .jml button { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 14px; } .jml button:hover { background: #e2e8f3; } .jml svg { width: 18px; height: 18px; stroke-width: 2.4; }
@@ -235,9 +237,13 @@
   const promoPoin = b => (data.promo || []).filter(p => p.cakupan === 'semua' || (p.cakupan === 'kategori' ? p.daftar.indexOf(b.kategori) !== -1 : p.daftar.indexOf(b.nama) !== -1));
 
   // ===== Katalog =====
+  // Varian satu produk tampil sebagai satu kartu; keranjang & pesanan tetap per kode varian
+  let produk = {};
+  const kunciProduk = b => b.varian ? String(b.produk).trim().toLowerCase() : '';
+  const saudara = b => { const g = b.varian && produk[kunciProduk(b)]; return g && g.length > 1 ? g : null; };
   function pakaiData(d) {
-    data = d; peta = {};
-    d.barang.forEach(b => { peta[b.kode] = b; });
+    data = d; peta = {}; produk = {};
+    d.barang.forEach(b => { peta[b.kode] = b; if (b.varian) { const k = kunciProduk(b); (produk[k] = produk[k] || []).push(b); } });
   }
   function kontrolJumlah(b, qty) {
     return '<div class="jml" data-kode="' + esc(b.kode) + '"><button type="button" data-ubah="-1" aria-label="Kurangi ' + esc(b.nama) + '">' + IKON.minus + '</button><input inputmode="' + (pecahan(b) ? 'decimal' : 'numeric') + '" value="' + String(qty).replace('.', ',') + '" aria-label="Jumlah ' + esc(b.nama) + '"><button type="button" data-ubah="1" aria-label="Tambah ' + esc(b.nama) + '">' + IKON.plus + '</button></div>';
@@ -255,6 +261,31 @@
   const teksHarga = b => '<div class="harga' + (b.coret ? ' promo' : '') + '">' + rp(b.harga) + (b.satuan ? ' <small>/' + esc(b.satuan) + '</small>' : '') + '</div>' + (b.coret ? '<s>' + rp(b.coret) + '</s>' : '');
   const labelDiskon = b => b.coret ? '<span class="label">−' + Math.max(1, Math.round((1 - b.harga / b.coret) * 100)) + '%</span>' : '';
   const kartuBarang = b => '<article class="brg' + (bisaPesan(b) ? '' : ' habis') + '">' + gambar(b) + labelDiskon(b) + '<div class="isi"><div class="nm"><button type="button" class="nama" data-detail="' + esc(b.kode) + '">' + esc(b.nama) + '</button></div>' + teksHarga(b) + '<div class="bawah" data-bawah="' + esc(b.kode) + '">' + teksStok(b) + tombolBarang(b) + '</div></div></article>';
+
+  function bawahProduk(g) {
+    const n = g.filter(b => keranjang[b.kode]).length, stok = bulat2(g.reduce((s, b) => s + b.stok, 0));
+    return '<span class="stok">' + g.length + ' varian' + (stok > 0 ? '' : g.some(bisaPesan) ? '<br>Pre order' : '<br>Habis') + '</span>' +
+      '<span class="pilih" aria-hidden="true">' + (n ? n + ' dipilih' : buka() && g.some(bisaPesan) ? 'Pilih' : 'Lihat') + '</span>';
+  }
+  function kartuProduk(g, cocok) {
+    const min = Math.min(...g.map(b => b.harga)), beda = g.some(b => b.harga !== min), satuan = g[0].satuan;
+    const wakil = g.find(b => b.gambarUrl && bisaPesan(b)) || g.find(b => b.gambarUrl) || g[0], awal = cocok.find(b => b.stok > 0) || cocok.find(bisaPesan) || cocok[0];
+    return '<article class="brg' + (g.some(bisaPesan) ? '' : ' habis') + '">' + gambar(wakil) + (g.some(b => b.coret) ? '<span class="label">Promo</span>' : '') +
+      '<div class="isi"><div class="nm"><button type="button" class="nama" data-detail="' + esc(awal.kode) + '">' + esc(g[0].produk) + '</button></div><div class="harga">' + (beda ? '<small>mulai </small>' : '') + rp(min) + (satuan ? ' <small>/' + esc(satuan) + '</small>' : '') + '</div>' +
+      '<div class="bawah" data-produk="' + esc(kunciProduk(g[0])) + '">' + bawahProduk(g) + '</div></div></article>';
+  }
+  /** Kartu untuk daftar yang sudah disaring & diurutkan. Hanya satu varian yang cocok → kartu varian itu sendiri. */
+  function kartuDaftar(list) {
+    const cocok = {}, sudah = {};
+    list.forEach(b => { if (saudara(b)) { const k = kunciProduk(b); (cocok[k] = cocok[k] || []).push(b); } });
+    return list.map(b => {
+      const k = saudara(b) ? kunciProduk(b) : '';
+      if (!k || cocok[k].length < 2) return kartuBarang(b);
+      if (sudah[k]) return '';
+      sudah[k] = true;
+      return kartuProduk(produk[k], cocok[k]);
+    }).join('');
+  }
 
   function tampilMuka() {
     $('merek').innerHTML = '<img src="' + F.logoIkon + '" alt=""><img src="' + F.logoTulisan + '" alt="Faza Mart">';
@@ -289,18 +320,26 @@
     let html = '';
     if (!buka()) html += '<div class="tutup">Pemesanan online sedang ditutup. Anda tetap bisa melihat barang dan harga' + (data.toko.wa ? ', atau memesan lewat tombol Chat toko.' : '.') + '</div>';
     if (polos && data.promo.length) html += '<div class="poin">' + IKON.bintang + '<div>' + data.promo.slice(0, 3).map(p => '<div><b>' + esc(p.nama) + '</b>' + esc(F.promo(p)) + (p.cakupan === 'semua' ? '' : ' untuk ' + esc(p.daftar.slice(0, 4).join(', ')) + (p.daftar.length > 4 ? ' dan lainnya' : '')) + '.</div>').join('') + '</div></div>';
-    if (polos && promo.length && promo.length < data.barang.length) html += '<h2>Sedang promo</h2><div class="petak geser">' + promo.map(kartuBarang).join('') + '</div><h2>Semua barang</h2>';
-    html += list.length ? '<div class="petak">' + list.map(kartuBarang).join('') + '</div>'
+    if (polos && promo.length && promo.length < data.barang.length) html += '<h2>Sedang promo</h2><div class="petak geser">' + kartuDaftar(promo) + '</div><h2>Semua barang</h2>';
+    html += list.length ? '<div class="petak">' + kartuDaftar(list) + '</div>'
       : '<div class="kosong"><b>' + (data.barang.length ? 'Barang tidak ditemukan' : 'Belum ada barang') + '</b>' + (data.barang.length ? 'Coba kata lain atau pilih kategori Semua.' : 'Silakan kembali lagi nanti.') + '</div>';
     $('daftar').innerHTML = html;
   }
 
   // Lisensi foto mewajibkan asalnya dicantumkan
   const kreditFoto = b => /^https:\/\/world\.openfoodfacts\.org\/product\/\d+$/.test(b.sumberFoto || '') ? '<p class="muted" style="font-size:.75rem">Foto: <a href="' + esc(b.sumberFoto) + '" target="_blank" rel="noopener">Open Food Facts</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC BY-SA 3.0</a>), diperkecil</p>' : '';
+  const pilihVarian = (b, g) => g ? '<div class="varian" role="group" aria-label="Pilih varian">' + g.map(v => '<button type="button" class="chip' + (bisaPesan(v) ? '' : ' kosongkan') + '" data-varian="' + esc(v.kode) + '" aria-pressed="' + (v === b) + '">' + esc(v.varian) + (v.stok > 0 ? '' : '<small>' + (v.preOrder ? 'pre order' : 'habis') + '</small>') + '</button>').join('') + '</div>' : '';
+  function gantiVarian(kode) {
+    const g = $('detail').querySelector('.gulir'), atas = g ? g.scrollTop : 0;
+    bukaDetail(kode);
+    $('detail').querySelector('.gulir').scrollTop = atas;
+    const el = $('detail').querySelector('[data-varian="' + CSS.escape(kode) + '"]');
+    if (el) el.focus({ preventScroll: true });
+  }
   function bukaDetail(kode) {
-    const b = peta[kode], d = $('detail');
+    const b = peta[kode], d = $('detail'), g = b && saudara(b);
     if (!b) return;
-    d.innerHTML = '<button class="x" data-tutup aria-label="Tutup">' + IKON.x + '</button><div class="gulir">' + gambar(Object.assign({}, b, { gambarUrl: b.gambarUrl.replace(/sz=w\d+$/, 'sz=w800') })) + labelDiskon(b) + '<div class="isi"><div class="muted">' + esc(b.kategori) + '</div><h2 id="detailJudul">' + esc(b.nama) + '</h2>' + teksHarga(b) +
+    d.innerHTML = '<button class="x" data-tutup aria-label="Tutup">' + IKON.x + '</button><div class="gulir">' + gambar(Object.assign({}, b, { gambarUrl: b.gambarUrl.replace(/sz=w\d+$/, 'sz=w800') })) + labelDiskon(b) + '<div class="isi"><div class="muted">' + esc(b.kategori) + '</div><h2 id="detailJudul">' + esc(g ? b.produk : b.nama) + '</h2>' + pilihVarian(b, g) + teksHarga(b) +
       '<div class="muted" style="margin-top:4px">' + (b.stok > 0 ? 'Stok ' + angka(b.stok) + ' ' + esc(b.satuan) + (b.preOrder ? ' · lebih dari itu jadi pre order' : '') : b.preOrder ? 'Stok sedang habis · bisa pre order' : 'Stok sedang habis') + (b.promoSampai ? ' · harga promo sampai ' + F.tgl(b.promoSampai) : '') + '</div>' + (b.deskripsi ? '<p>' + esc(b.deskripsi) + '</p>' : '') + kreditFoto(b) +
       promoPoin(b).map(p => '<div class="poin" style="margin:14px 0 0">' + IKON.bintang + '<div><b>' + esc(p.nama) + '</b>' + esc(F.promo(p)) + '.</div></div>').join('') + '</div></div>' +
       (buka() && bisaPesan(b) ? '<div class="kaki" data-kaki="' + esc(b.kode) + '">' + kakiDetail(b) + '</div>' : '');
@@ -334,6 +373,7 @@
     delete catatanUbah[kode];
     simpan.tulis('keranjang', keranjang);
     document.querySelectorAll('[data-bawah="' + CSS.escape(kode) + '"]').forEach(e => { e.innerHTML = teksStok(b) + tombolBarang(b); });
+    if (saudara(b)) document.querySelectorAll('[data-produk="' + CSS.escape(kunciProduk(b)) + '"]').forEach(e => { e.innerHTML = bawahProduk(saudara(b)); });
     document.querySelectorAll('[data-kaki="' + CSS.escape(kode) + '"]').forEach(e => { e.innerHTML = kakiDetail(b); });
     tampilMelayang();
     if ($('keranjang').open) tampilKeranjang();
@@ -557,6 +597,7 @@
     else if ((el = k('[data-ubah]'))) { const w = k('.jml'), n = keranjang[w.dataset.kode] || 0, u = el.dataset.ubah; aturJumlah(w.dataset.kode, bulat2(n + Number(u))); const lagi = document.querySelector((document.querySelector('dialog[open]') ? 'dialog[open] ' : '#daftar ') + '.jml[data-kode="' + CSS.escape(w.dataset.kode) + '"] [data-ubah="' + u + '"]'); if (lagi) lagi.focus({ preventScroll: true }); }
     else if ((el = k('[data-hapus]'))) aturJumlah(el.dataset.hapus, 0);
     else if ((el = k('[data-detail]'))) bukaDetail(el.dataset.detail);
+    else if ((el = k('[data-varian]'))) gantiVarian(el.dataset.varian);
     else if ((el = k('[data-kat]'))) { kategori = el.dataset.kat; tampilDaftar(); keAtasDaftar(); }
     else if (k('#bukaKeranjang') || k('[data-keranjang]')) bukaKeranjang();
     else if (k('[data-muat]')) { gagalMuat = false; tampilDaftar(); muat(); }

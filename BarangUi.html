@@ -1,0 +1,656 @@
+<script>
+// ===== DAFTAR BARANG, KODE OTOMATIS & VARIAN =====
+// Server: addBarang / updateBarang / aturProduk di Code.gs. Tiap varian = satu barang biasa;
+// Produk + Varian hanya penanda kelompok, NamaBarang selalu nama lengkapnya.
+const brgTerbuka = new Set();  // kunci produk yang sedang dibuka di tabel
+let _brgGrup = [];             // kunci produk per grup yang sedang dirender
+let _bf = null;                // form barang: { edit, produk, kodeManual, bervarian, varian: [] }
+let _pr = null;                // jendela Kelompokkan / Edit produk
+
+const _rapi = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+const anggotaProduk = produk => { const k = kunciNama(produk); return k ? state.barangCache.filter(b => b.Varian && kunciNama(b.Produk) === k) : []; };
+
+// ----- Kode otomatis -----
+const _KATA_ABAI = ['RASA', 'AROMA', 'DAN', 'DENGAN', 'VARIAN', 'ISI', 'THE'];
+
+/** "Lavender" → LVND, "Rose" → ROS, "375G" tetap. */
+function _singkat(kata, n) {
+  if (/\d/.test(kata)) return kata.slice(0, 8);
+  const s = (kata[0] + kata.slice(1).replace(/[AEIOU]/g, '')).slice(0, n);
+  return s.length < 3 ? kata.slice(0, 3) : s;
+}
+
+/** Pecah nama menjadi { kata, ukuran }: "Soklin Bubuk 375 gram" → [SOKLIN, BUBUK] + [375G] */
+function _uraiNama(nama) {
+  const ukuran = [];
+  const sisa = String(nama || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase()
+    .replace(/(\d+(?:[.,]\d+)?)\s*(KILOGRAM|KILO|KG|GRAM|GR|G|MILILITER|ML|LITER|LTR|L)\b/g, (m, a, s) => {
+      ukuran.push(a.replace(',', '.') + (/^K/.test(s) ? 'KG' : s[0] === 'G' ? 'G' : s[0] === 'M' ? 'ML' : 'L'));
+      return ' ';
+    });
+  return { kata: sisa.split(/[^A-Z0-9]+/).filter(k => k && _KATA_ABAI.indexOf(k) === -1), ukuran: ukuran };
+}
+
+/** Awalan kode: ikuti yang sudah dipakai kategori itu (Minyak → MNYK), selain itu singkatannya. */
+function _awalanKategori(kategori) {
+  const k = kunciNama(kategori), hitung = {};
+  if (!k || k === 'umum') return '';
+  const sama = state.barangCache.filter(b => kunciNama(b.Kategori) === k);
+  sama.forEach(b => { const a = String(b.KodeBarang).toUpperCase().split('-')[0]; if (/^[A-Z]{2,5}$/.test(a)) hitung[a] = (hitung[a] || 0) + 1; });
+  const top = Object.keys(hitung).sort((a, b) => hitung[b] - hitung[a])[0];
+  if (top && hitung[top] >= 2 && hitung[top] * 2 >= sama.length) return top;
+  const kata = _uraiNama(kategori).kata;
+  return kata.length ? _singkat(kata[0], 3) : '';
+}
+
+/** Kode dari kategori + nama + ukuran + varian. dipakai = kode lain di form yang sama. */
+function buatKodeBarang(kategori, nama, varian, dipakai) {
+  const n = _uraiNama(nama), v = _uraiNama(varian), kat = _uraiNama(kategori).kata;
+  const inti = n.kata.filter(k => kat.indexOf(k) === -1);
+  const kata = (inti.length ? inti : n.kata).slice(0, 3), intiVarian = v.kata.filter(k => kat.indexOf(k) === -1 && n.kata.indexOf(k) === -1);
+  if (!kata.length && !n.ukuran.length) return '';
+  const dasar = [_awalanKategori(kategori)].concat(kata.map(k => _singkat(k, 4)), n.ukuran.slice(0, 1),
+    (intiVarian.length ? intiVarian : v.kata).slice(0, 3).map(k => _singkat(k, 4)), v.ukuran.slice(0, 1)).filter(Boolean).join('-').slice(0, 36).replace(/-$/, '');
+  const ada = new Set(state.barangCache.map(b => String(b.KodeBarang).toUpperCase()).concat((dipakai || []).map(k => String(k).toUpperCase())));
+  let kode = dasar;
+  for (let i = 2; ada.has(kode); i++) kode = dasar + '-' + i;
+  return kode;
+}
+
+/** Ejaan kategori disamakan dengan yang paling sering dipakai ("MInyak" → "Minyak"). */
+function _daftarKategori() {
+  const per = {};
+  state.barangCache.forEach(b => { const t = _rapi(b.Kategori), k = kunciNama(t); if (k) { per[k] = per[k] || {}; per[k][t] = (per[k][t] || 0) + 1; } });
+  const hasil = {};
+  Object.keys(per).forEach(k => { hasil[k] = Object.keys(per[k]).sort((a, b) => per[k][b] - per[k][a])[0]; });
+  return hasil;
+}
+const kategoriKanonik = t => _daftarKategori()[kunciNama(t)] || _rapi(t);
+const _opsiKategori = () => '<datalist id="dlKategori">' + Object.values(_daftarKategori()).sort((a, b) => a.localeCompare(b, 'id')).map(k => `<option value="${escapeHtml(k)}">`).join('') + '</datalist>';
+
+// ----- Halaman Daftar Barang -----
+async function renderBarang() {
+  const isAdmin = state.user.role === 'Admin';
+  $('pageContent').innerHTML = `
+    <div class="filter-bar">
+      <input type="text" id="barangSearch" class="search-input" placeholder="Cari nama, kode, atau kategori..." oninput="filterBarang()">
+      ${isAdmin ? `<button class="btn-secondary" id="flBtn" onclick="bukaLengkapiFoto()" hidden></button>
+      <button class="btn-secondary" onclick="showProdukModal()">Kelompokkan varian</button>
+      <button class="btn-primary" onclick="showAddBarangModal()">+ Tambah Barang</button>` : ''}
+    </div>
+    <div id="barangBody"></div>
+  `;
+  await loadBarang();
+}
+
+async function loadBarang() {
+  return apiCached('getBarang', res => {
+  if (!res || !res.success) {
+    $('barangBody').innerHTML = '<div class="empty-state">Gagal memuat</div>';
+    return;
+  }
+  setBarangCache(res.data);
+  filterBarang();
+  tombolFotoKurang();
+  });
+}
+
+function filterBarang() {
+  const q = kunciNama($('barangSearch').value);
+  renderBarangTable(state.barangCache.filter(b => (b.NamaBarang + ' ' + b.KodeBarang + ' ' + b.Kategori).toLowerCase().includes(q)), !!q);
+}
+
+function _badgeStok(stok, min) {
+  return `<span class="badge ${stok <= 0 ? 'danger' : stok <= min ? 'warning' : 'success'}">${fmtNum(stok)}</span>`;
+}
+
+function _barisBarang(b, atribut, anak) {
+  const isAdmin = state.user.role === 'Admin';
+  return `
+    <tr${atribut || ''}>
+      <td class="font-mono text-xs">${escapeHtml(b.KodeBarang)}</td>
+      <td class="fw-600"><div class="item-cell">${productThumb(b.KodeBarang, b.NamaBarang, b.GambarUrl)}<span>${escapeHtml(anak ? b.Varian : b.NamaBarang)}</span></div></td>
+      <td>${escapeHtml(b.Kategori)}</td>
+      <td>${escapeHtml(b.Satuan)}</td>
+      <td class="num">${fmtRp(b.HargaJual)}${_promoBarang(b) ? `<div class="text-xs text-muted">promo ${fmtRp(b.HargaPromo)}</div>` : ''}</td>
+      <td class="num">${_badgeStok(b.StokSekarang, b.StokMinimum)}${b.Dipesan ? `<div class="text-xs text-muted">dipesan ${fmtNum(b.Dipesan)}</div>` : ''}${b.Dipesan > b.StokSekarang ? `<div class="text-xs or-awas">kurang ${fmtNum(b.Dipesan - Math.max(0, b.StokSekarang))}</div>` : ''}</td>
+      <td class="num text-muted">${fmtNum(b.StokMinimum)}</td>
+      <td><span class="badge ${b.Status === 'Aktif' ? 'success' : 'neutral'}">${escapeHtml(b.Status)}</span></td>
+      <td><div class="row-actions"><button class="btn-sm btn-secondary" onclick='showHargaModal(${jsArg(b.KodeBarang)})'>Ubah harga</button>
+      ${isAdmin ? `<button class="btn-icon edit" onclick='editBarang(${jsArg(b.KodeBarang)})' title="Edit" aria-label="Edit ${escapeHtml(b.NamaBarang)}">✎</button>
+        <button class="btn-icon" onclick='deleteBarangConfirm(${jsArg(b.KodeBarang)}, ${jsArg(b.NamaBarang)})' title="Hapus" aria-label="Hapus ${escapeHtml(b.NamaBarang)}">×</button>` : ''}</div></td>
+    </tr>`;
+}
+
+function _barisProduk(kunci, rows, cari) {
+  const semua = anggotaProduk(rows[0].Produk), n = _brgGrup.push(kunci) - 1;
+  const buka = cari || brgTerbuka.has(kunci), isAdmin = state.user.role === 'Admin';
+  const harga = semua.map(b => Number(b.HargaJual) || 0), lo = Math.min(...harga), hi = Math.max(...harga);
+  const aktif = semua.filter(b => b.Status === 'Aktif'), habis = aktif.filter(b => b.StokSekarang <= 0).length;
+  const stok = semua.reduce((s, b) => s + Number(b.StokSekarang || 0), 0), foto = semua.find(b => b.GambarUrl);
+  const p = semua[0].Produk, beda = k => new Set(semua.map(b => _rapi(b[k]))).size > 1 ? 'Beragam' : semua[0][k];
+  return `
+    <tr class="grup-row" onclick="toggleBrgGrup(${n})">
+      <td><button type="button" class="grup-btn" id="brg_btn_${n}" aria-expanded="${buka}">${semua.length} varian</button></td>
+      <td class="fw-700"><div class="item-cell">${productThumb(kunci, p, foto && foto.GambarUrl)}<span>${escapeHtml(p)}</span></div></td>
+      <td>${escapeHtml(beda('Kategori'))}</td>
+      <td>${escapeHtml(beda('Satuan'))}</td>
+      <td class="num">${lo === hi ? fmtRp(lo) : fmtRp(lo) + '<div class="text-xs text-muted">s/d ' + fmtRp(hi) + '</div>'}</td>
+      <td class="num">${_badgeStok(stok, 0)}${habis ? `<div class="text-xs or-awas">${habis} varian habis</div>` : ''}</td>
+      <td></td>
+      <td><span class="badge ${aktif.length ? 'success' : 'neutral'}">${aktif.length === semua.length ? 'Aktif' : aktif.length ? aktif.length + ' aktif' : 'Nonaktif'}</span></td>
+      <td><div class="row-actions" onclick="event.stopPropagation()"><button class="btn-sm btn-secondary" onclick='showHargaModal(${jsArg(semua[0].KodeBarang)}, true)'>Ubah harga</button>
+      ${isAdmin ? `<button class="btn-sm btn-secondary" onclick='showAddBarangModal(null, ${jsArg(p)})'>+ Varian</button>
+        <button class="btn-icon edit" onclick='showProdukModal(${jsArg(p)})' title="Edit produk" aria-label="Edit produk ${escapeHtml(p)}">✎</button>` : ''}</div></td>
+    </tr>` + rows.map(b => _barisBarang(b, ` class="grup-anak" data-brg="${n}"${buka ? '' : ' hidden'}`, true)).join('');
+}
+
+function toggleBrgGrup(n) {
+  const btn = $('brg_btn_' + n), buka = btn.getAttribute('aria-expanded') !== 'true';
+  if (buka) brgTerbuka.add(_brgGrup[n]); else brgTerbuka.delete(_brgGrup[n]);
+  document.querySelectorAll('#barangBody tr[data-brg="' + n + '"]').forEach(tr => { tr.hidden = !buka; });
+  btn.setAttribute('aria-expanded', String(buka));
+}
+
+function renderBarangTable(data, cari) {
+  const isAdmin = state.user.role === 'Admin';
+  if (data.length === 0) {
+    $('barangBody').innerHTML = '<div class="card"><div class="empty-state"><div class="icon">🏷️</div>' + (cari ? 'Barang tidak ditemukan' : 'Belum ada barang' + (isAdmin ? '. Klik "Tambah Barang" untuk mulai.' : '')) + '</div></div>';
+    return;
+  }
+  // Produk tampil di posisi varian pertamanya; produk dengan satu varian = baris biasa
+  const jumlah = {}, grup = {}, urut = [];
+  state.barangCache.forEach(b => { if (b.Produk && b.Varian) { const k = kunciNama(b.Produk); jumlah[k] = (jumlah[k] || 0) + 1; } });
+  data.slice().sort((a, b) => String(a.NamaBarang).localeCompare(String(b.NamaBarang), 'id', { numeric: true })).forEach(b => {
+    const k = b.Produk && b.Varian ? kunciNama(b.Produk) : '';
+    if (!k || jumlah[k] < 2) urut.push(b);
+    else if (grup[k]) grup[k].push(b);
+    else { grup[k] = [b]; urut.push(k); }
+  });
+  _brgGrup = [];
+  $('barangBody').innerHTML = `<div class="card"><div class="table-wrap"><table class="table">
+    <thead><tr>
+      <th>Kode</th><th>Nama</th><th>Kategori</th><th>Satuan</th>
+      <th class="num">Harga Jual</th><th class="num">Stok</th><th class="num">Min</th><th>Status</th><th></th>
+    </tr></thead>
+    <tbody>${urut.map(x => typeof x === 'string' ? _barisProduk(x, grup[x], cari) : _barisBarang(x)).join('')}</tbody>
+  </table></div></div>`;
+}
+
+// ----- Form tambah & edit barang -----
+// showAddBarangModal()            = barang baru (bisa bervarian)
+// showAddBarangModal(barang)      = edit satu barang / satu varian
+// showAddBarangModal(null, produk) = tambah varian ke produk yang sudah ada
+async function showAddBarangModal(barang, produk) {
+  if (!barang) await ensureBarangCache();
+  const contoh = produk ? anggotaProduk(produk)[0] : null;
+  const b = barang || contoh, isEdit = !!barang, anak = isEdit && !!(barang.Produk && barang.Varian);
+  _bf = { edit: isEdit ? barang.KodeBarang : null, produk: produk || '', anak: anak, kodeManual: false, bervarian: !!produk, varian: [] };
+  const nilai = k => escapeHtml(b ? b[k] || '' : '');
+  const kunci = produk ? 'readonly' : '';
+  const html = `
+    <form class="form-grid" id="bfForm" onsubmit="event.preventDefault(); saveBarang()" oninput="_bfUbah(event)" novalidate>
+      ${anak ? `<div class="field full"><label>Produk</label><input type="text" value="${escapeHtml(barang.Produk)}" readonly>
+        <div class="text-xs text-muted mt-2">Nama produk diubah lewat tombol ✎ di baris produknya, atau <a href="#" onclick='event.preventDefault(); showAddBarangModal(null, ${jsArg(barang.Produk)})'>tambah varian lain</a>.</div></div>
+      <div class="field full"><label for="b_nama">Nama varian *</label><input type="text" id="b_nama" value="${escapeHtml(barang.Varian)}" autocomplete="off"></div>`
+      : `<div class="field full"><label for="b_nama" id="b_namaLabel">Nama barang *</label>
+        <input type="text" id="b_nama" value="${escapeHtml(produk || (isEdit ? barang.NamaBarang : ''))}" ${kunci} placeholder="contoh: Soklin Bubuk 375 gram" autocomplete="off"></div>`}
+      <div class="field">
+        <label for="b_kategori">Kategori</label>
+        <input type="text" id="b_kategori" list="dlKategori" value="${nilai('Kategori')}" ${kunci} placeholder="contoh: Deterjen" autocomplete="off">${_opsiKategori()}
+      </div>
+      <div class="field">
+        <label for="b_satuan">Satuan *</label>
+        <input type="text" id="b_satuan" value="${b ? nilai('Satuan') : 'pcs'}" ${kunci} placeholder="pcs, kg, box, dll">
+      </div>
+      <div class="field full" id="b_kodeKotak">
+        <label for="b_kode">Kode barang</label>
+        <input type="text" id="b_kode" value="${isEdit ? nilai('KodeBarang') : ''}" ${isEdit ? 'readonly' : ''} maxlength="40" autocomplete="off" spellcheck="false" placeholder="Terisi otomatis dari nama">
+        ${isEdit ? '' : '<div class="text-xs text-muted mt-2">Dibuat otomatis. Boleh diganti, misalnya dengan nomor barcode.</div>'}
+      </div>
+      <div class="field">
+        <label for="b_harga">Harga jual</label>
+        <input type="number" id="b_harga" value="${b ? b.HargaJual || 0 : ''}" min="0" placeholder="0">
+      </div>
+      <div class="field">
+        <label for="b_min">Stok minimum</label>
+        <input type="number" id="b_min" value="${b ? b.StokMinimum || 0 : ''}" min="0" placeholder="0">
+      </div>
+      ${isEdit || produk ? '' : `<div class="field full"><label class="kt-buka"><input type="checkbox" id="b_bervarian" onchange="_bfBervarian(this.checked)"> <span>Punya varian<small>Rasa, aroma, atau warna berbeda. Stoknya dihitung per varian.</small></span></label></div>`}
+      ${isEdit ? '' : `<div class="field full" id="bfVarian" hidden></div>`}
+      ${isEdit ? `
+      <div class="field">
+        <label for="b_status">Status</label>
+        <select id="b_status">
+          <option value="Aktif" ${barang.Status === 'Aktif' ? 'selected' : ''}>Aktif</option>
+          <option value="Nonaktif" ${barang.Status === 'Nonaktif' ? 'selected' : ''}>Nonaktif</option>
+        </select>
+      </div>
+      ` : ''}
+      <div class="field full">
+        <label for="b_deskripsi">Deskripsi di toko online</label>
+        <textarea id="b_deskripsi" rows="2" maxlength="600" placeholder="contoh: ukuran, isi, keunggulan">${nilai('Deskripsi')}</textarea>
+        <label class="kt-buka mt-2"><input type="checkbox" id="b_web" ${b && b.TampilWeb === false ? '' : 'checked'}> <span>Tampilkan di toko online</span></label>
+        <label class="kt-buka mt-2"><input type="checkbox" id="b_po" ${b && b.PreOrder === false ? '' : 'checked'}> <span>Boleh pre order<small>Pembeli bisa memesan melebihi stok.</small></span></label>
+      </div>
+      <div class="field full" id="b_fotoKotak">
+        <label>Foto Produk</label>
+        <div class="foto-row">
+          <div class="foto-preview" id="fotoPreview"></div>
+          <div class="foto-actions">
+            <input type="file" id="b_foto" accept="image/*" style="display:none" onchange="onPickFoto(this)">
+            <button type="button" class="btn-secondary btn-sm" onclick="$('b_foto').click()">Pilih Foto</button>
+            <button type="button" class="btn-secondary btn-sm" id="fotoRemoveBtn" onclick="removeFoto()">Hapus Foto</button>
+            <div class="text-xs text-muted mt-2">Otomatis dikecilkan. Format JPG/PNG/WebP.</div>
+          </div>
+        </div>
+      </div>
+      <button type="submit" hidden></button>
+    </form>
+    <div class="modal-footer" style="margin:20px -24px -24px;">
+      <button class="btn-secondary" onclick="closeModal()">Batal</button>
+      <button class="btn-primary" id="bfSimpan" onclick="saveBarang()">${isEdit ? 'Simpan Perubahan' : 'Tambah Barang'}</button>
+    </div>
+  `;
+  openModal(isEdit ? (anak ? 'Edit Varian' : 'Edit Barang') : produk ? 'Tambah Varian' : 'Tambah Barang Baru', html, { small: true });
+  _foto = { existingUrl: (barang && barang.GambarUrl) || '', pending: null, remove: false };
+  refreshFotoPreview();
+  if (produk) _bfBervarian(true);
+}
+
+function _bfUbah(e) {
+  const id = e.target.id;
+  if (e.target.classList.contains('salah')) e.target.classList.remove('salah');
+  if (!_bf || _bf.edit) return;
+  if (id === 'b_kode') { _bf.kodeManual = !!e.target.value.trim(); return; }
+  if (id === 'b_nama' || id === 'b_kategori') _bfKode();
+  if (id === 'b_harga' || id === 'b_min') document.querySelectorAll('#bfVarian [data-ikut="' + id + '"]').forEach(x => { x.placeholder = $(id).value || '0'; });
+}
+
+/** Isi ulang semua kode yang belum diketik sendiri. */
+function _bfKode() {
+  const nama = $('b_nama').value, kat = $('b_kategori').value;
+  if (!_bf.bervarian) { if (!_bf.kodeManual) $('b_kode').value = buatKodeBarang(kat, nama, ''); return; }
+  const dipakai = _bf.varian.filter(v => v.manual).map(v => v.kode);
+  _bf.varian.forEach((v, i) => {
+    if (!v.manual) { v.kode = _rapi(v.nama) ? buatKodeBarang(kat, nama, v.nama, dipakai) : ''; if (v.kode) dipakai.push(v.kode); }
+    if ($('bv_kode_' + i) && !v.manual) $('bv_kode_' + i).value = v.kode;
+  });
+}
+
+function _bfBervarian(ya) {
+  _bf.bervarian = ya;
+  if (ya && !_bf.varian.length) _bf.varian = _bf.produk ? [{ nama: '' }] : [{ nama: '' }, { nama: '' }];
+  $('bfVarian').hidden = !ya;
+  $('b_kodeKotak').hidden = ya;
+  $('b_fotoKotak').hidden = ya;
+  if ($('b_namaLabel')) $('b_namaLabel').textContent = ya ? 'Nama produk (tanpa varian) *' : 'Nama barang *';
+  _bfVarianRender();
+  _bfKode();
+}
+
+function _bfVarianRender(fokus) {
+  if (!_bf.bervarian) return;
+  const isi = v => escapeHtml(v === undefined ? '' : v);
+  $('bfVarian').innerHTML = `<label>Varian *</label>
+    <div class="text-xs text-muted mb-3">Bisa ditempel sekaligus: satu per baris atau dipisah koma. Harga dan minimum yang kosong mengikuti isian di atas.</div>
+    ${_bf.varian.map((v, i) => `<div class="bv-baris">
+      <input type="text" class="bv-nama" id="bv_nama_${i}" value="${isi(v.nama)}" placeholder="contoh: Lavender" aria-label="Nama varian ${i + 1}" autocomplete="off"
+        oninput="_bf.varian[${i}].nama = this.value; _bfKode()" onchange="_bfPecah(${i}, this.value)" onpaste="_bfTempel(event, ${i})" onkeydown="_bfEnter(event, ${i})">
+      <button type="button" class="btn-icon" onclick="_bfHapus(${i})" aria-label="Hapus varian ${i + 1}">×</button>
+      <input type="text" class="bv-kode" id="bv_kode_${i}" value="${isi(v.kode)}" placeholder="Kode otomatis" aria-label="Kode varian ${i + 1}" maxlength="40" spellcheck="false" oninput="_bfKodeVarian(${i}, this.value)">
+      <input type="number" min="0" id="bv_harga_${i}" data-ikut="b_harga" value="${isi(v.harga)}" placeholder="${escapeHtml($('b_harga').value || '0')}" aria-label="Harga jual varian ${i + 1}" title="Harga jual" oninput="_bf.varian[${i}].harga = this.value">
+      <input type="number" min="0" id="bv_min_${i}" data-ikut="b_min" value="${isi(v.min)}" placeholder="${escapeHtml($('b_min').value || '0')}" aria-label="Stok minimum varian ${i + 1}" title="Stok minimum" oninput="_bf.varian[${i}].min = this.value">
+    </div>`).join('')}
+    <button type="button" class="btn-secondary btn-sm" onclick="_bfTambah()">+ Tambah varian</button>`;
+  if (fokus !== undefined) focusSel('bv_nama_' + fokus);
+}
+
+function _bfKodeVarian(i, nilai) {
+  _bf.varian[i].manual = !!nilai.trim();
+  _bf.varian[i].kode = nilai.trim();
+}
+function _bfTambah() { _bf.varian.push({ nama: '' }); _bfVarianRender(_bf.varian.length - 1); }
+function _bfHapus(i) {
+  _bf.varian.splice(i, 1);
+  if (!_bf.varian.length) _bf.varian.push({ nama: '' });
+  _bfVarianRender();
+  _bfKode();
+}
+function _bfEnter(e, i) {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  if (/[,;\n]/.test(e.target.value)) { _bfPecah(i, e.target.value); return; }
+  if (i < _bf.varian.length - 1) focusSel('bv_nama_' + (i + 1)); else if (e.target.value.trim()) _bfTambah();
+}
+function _bfTempel(e, i) {
+  const teks = (e.clipboardData && e.clipboardData.getData('text')) || '';
+  if (!/[\n,;]/.test(teks.trim())) return;
+  e.preventDefault();
+  _bfPecah(i, teks);
+}
+/** "Lavender, Peony, Rose" di satu kolom → tiga baris; nama yang sudah ada dilewati. */
+function _bfPecah(i, teks) {
+  if (!/[\n,;]/.test(teks)) return;
+  const ada = new Set(_bf.varian.map((v, k) => k === i ? '' : kunciNama(v.nama)));
+  const baru = teks.split(/[\n,;]+/).map(s => _rapi(s.replace(/^\s*(\d+[.)]|[-•*])\s+/, ''))).filter(s => { const k = kunciNama(s); if (!k || ada.has(k)) return false; ada.add(k); return true; });
+  _bf.varian[i].nama = baru.shift() || '';
+  _bf.varian.splice(i + 1, 0, ...baru.map(nama => ({ nama: nama })));
+  _bf.varian = _bf.varian.filter((v, k) => k <= i + baru.length || _rapi(v.nama));  // baris kosong di bawahnya tidak perlu lagi
+  _bfVarianRender();
+  _bfKode();
+}
+
+function _bfSalah(id, pesan) {
+  showToast(pesan, 'warning');
+  const el = $(id);
+  if (el) { el.classList.add('salah'); el.focus(); }
+}
+
+async function saveBarang() {
+  const f = _bf, isEdit = !!f.edit;
+  const nama = _rapi($('b_nama').value), satuan = _rapi($('b_satuan').value);
+  if (!nama) return _bfSalah('b_nama', f.bervarian ? 'Nama produk belum diisi' : f.anak ? 'Nama varian belum diisi' : 'Nama barang belum diisi');
+  if (!satuan) return _bfSalah('b_satuan', 'Satuan belum diisi');
+  const data = {
+    kodeBarang: $('b_kode').value.trim(),
+    namaBarang: nama,
+    kategori: kategoriKanonik($('b_kategori').value) || 'Umum',
+    satuan: satuan,
+    hargaJual: Number($('b_harga').value) || 0,
+    stokMinimum: Number($('b_min').value) || 0,
+    deskripsi: $('b_deskripsi').value.trim(),
+    tampilWeb: $('b_web').checked,
+    preOrder: $('b_po').checked
+  };
+  if (isEdit) {
+    data.status = $('b_status').value;
+    if (f.anak) { data.varian = nama; delete data.namaBarang; }
+  } else if (f.bervarian) {
+    const isi = f.varian.map((v, i) => ({ v: v, i: i })).filter(x => _rapi(x.v.nama));
+    if (!isi.length) return _bfSalah('bv_nama_0', 'Isi minimal satu varian');
+    const ada = new Set(anggotaProduk(nama).map(b => kunciNama(b.Varian)));
+    for (const x of isi) {
+      const k = kunciNama(x.v.nama);
+      if (ada.has(k)) return _bfSalah('bv_nama_' + x.i, 'Varian "' + _rapi(x.v.nama) + '" sudah ada');
+      if (!x.v.kode) return _bfSalah('bv_kode_' + x.i, 'Kode varian belum diisi');
+      ada.add(k);
+    }
+    const angka = (v, dasar) => v === undefined || v === '' ? dasar : Number(v) || 0;
+    data.produk = nama;
+    data.varian = isi.map(x => ({ varian: _rapi(x.v.nama), kodeBarang: x.v.kode, otomatis: !x.v.manual, hargaJual: angka(x.v.harga, data.hargaJual), stokMinimum: angka(x.v.min, data.stokMinimum) }));
+  } else {
+    if (!data.kodeBarang) return _bfSalah('b_kode', 'Kode barang belum diisi');
+    data.otomatis = !f.kodeManual;
+  }
+
+  const res = isEdit ? await api('updateBarang', f.edit, data) : await api('addBarang', data);
+  if (!res || !res.success) { showToast(res ? res.message : 'Error', 'danger'); return; }
+  showToast(res.message, 'success');
+  const kode = isEdit ? [f.edit] : res.kode || [data.kodeBarang];
+  // Foto diproses setelah barang tersimpan; gagal foto tidak membatalkan barang.
+  if (!f.bervarian) {
+    let fotoRes = null;
+    try {
+      if (_foto.pending) fotoRes = await api('uploadGambarBarang', kode[0], _foto.pending.split(',')[1], 'image/jpeg');
+      else if (_foto.remove && _foto.existingUrl) fotoRes = await api('hapusGambarBarang', kode[0]);
+    } catch (e) { fotoRes = { success: false, message: apiErrorMessage(e, 'koneksi terputus') }; }
+    if (fotoRes && !fotoRes.success) showToast('Barang tersimpan, tapi foto gagal: ' + fotoRes.message, 'warning');
+  }
+  _foto = { existingUrl: '', pending: null, remove: false };
+  closeModal();
+  if (f.bervarian) {
+    brgTerbuka.add(kunciNama(nama));
+    openModal('Varian tersimpan', `<p>${escapeHtml(res.message)}.</p><p class="text-sm text-muted mt-2">Lengkapi foto tiap variannya sekarang?</p>
+      <div class="modal-footer" style="margin:20px -24px -24px;"><button class="btn-secondary" onclick="closeModal()">Nanti saja</button>
+      <button class="btn-primary" onclick='fotoVarianBaru(${jsArg(kode)})'>Lengkapi foto</button></div>`, { small: true });
+  }
+  if ($('barangBody')) softReload(loadBarang);
+  else if ($('ktTabel')) muatOrTab();  // dibuka dari Orders → Katalog & Harga
+}
+
+async function fotoVarianBaru(kode) {
+  if (kode.some(k => !state.barangCache.some(b => b.KodeBarang === k))) await refreshBarangCache();
+  bukaLengkapiFoto(kode);
+}
+
+function editBarang(kode) {
+  const b = state.barangCache.find(x => x.KodeBarang === kode);
+  if (b) showAddBarangModal(b);
+}
+
+// ----- Kelompokkan varian & edit produk (satu jendela) -----
+const _kataNama = s => _rapi(s).split(' ').filter(Boolean);
+
+/** Kata depan dan belakang yang sama di semua nama → nama produk. */
+function _namaBersama(nama) {
+  if (nama.length < 2) return nama.length ? nama[0] : '';
+  const k = nama.map(_kataNama), sama = (a, b) => a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase();
+  const pendek = Math.min(...k.map(x => x.length));
+  let d = 0, b = 0;
+  while (d < pendek - 1 && k.every(x => sama(x[d], k[0][d]))) d++;
+  while (b < pendek - 1 - d && k.every(x => sama(x[x.length - 1 - b], k[0][k[0].length - 1 - b]))) b++;
+  return k[0].slice(0, d).concat(b ? k[0].slice(-b) : []).join(' ');
+}
+
+/** Sisa nama setelah kata-kata nama produk diambil. */
+function _sisaVarian(nama, produk) {
+  const buang = _kataNama(produk).map(x => x.toLowerCase());
+  return _kataNama(nama).filter(x => { const i = buang.indexOf(x.toLowerCase()); if (i === -1) return true; buang.splice(i, 1); return false; }).join(' ');
+}
+
+async function showProdukModal(produk) {
+  await ensureBarangCache();
+  const awal = produk ? anggotaProduk(produk) : [];
+  const satu = k => awal.length && new Set(awal.map(b => _rapi(b[k]))).size === 1 ? awal[0][k] : '';
+  _pr = { awal: awal.map(b => b.KodeBarang), produkManual: !!produk, pilih: awal.map(b => ({ kode: b.KodeBarang, varian: b.Varian, manual: true })) };
+  openModal(produk ? 'Edit Produk' : 'Kelompokkan Varian', `
+    ${produk ? '' : '<p class="text-sm text-muted mb-3">Centang barang yang sebenarnya satu produk, misalnya semua aroma Soklin bubuk. Stok, kode, dan riwayatnya tidak berubah.</p>'}
+    <div class="form-grid">
+      <div class="field full"><label for="pr_nama">Nama produk (tanpa varian) *</label><input type="text" id="pr_nama" value="${escapeHtml(produk || '')}" autocomplete="off" oninput="_prNama()"></div>
+      <div class="field"><label for="pr_kategori">Kategori</label><input type="text" id="pr_kategori" list="dlKategori" value="${escapeHtml(satu('Kategori'))}" placeholder="Tidak diubah" autocomplete="off">${_opsiKategori()}</div>
+      <div class="field"><label for="pr_satuan">Satuan</label><input type="text" id="pr_satuan" value="${escapeHtml(satu('Satuan'))}" placeholder="Tidak diubah"></div>
+    </div>
+    <div id="prPilih" class="mt-2"></div>
+    <div class="field mt-2"><label for="pr_cari">${produk ? 'Tambah barang lain ke produk ini' : 'Pilih barang'}</label><input type="search" id="pr_cari" placeholder="Cari nama atau kode" oninput="_prDaftar()"></div>
+    <div id="prDaftar" class="pr-daftar"></div>
+    <div class="modal-footer" style="margin:20px -24px -24px;"><button class="btn-secondary" onclick="closeModal()">Batal</button><button class="btn-primary" onclick="simpanProduk()">Simpan</button></div>`, { small: true });
+  _prPilih();
+  _prDaftar();
+}
+
+const _prBarang = kode => state.barangCache.find(b => b.KodeBarang === kode);
+
+function _prNama() {
+  _pr.produkManual = !!$('pr_nama').value.trim();
+  $('pr_nama').classList.remove('salah');
+  _prIsiVarian();
+}
+
+/** Nama varian yang belum diketik sendiri diisi dari sisa nama barangnya. */
+function _prIsiVarian() {
+  const produk = $('pr_nama').value;
+  _pr.pilih.forEach((p, i) => {
+    if (p.manual) return;
+    p.varian = _sisaVarian(_prBarang(p.kode).NamaBarang, produk);
+    if ($('pr_v_' + i)) $('pr_v_' + i).value = p.varian;
+  });
+}
+
+function _prPilih() {
+  $('prPilih').innerHTML = _pr.pilih.length ? `<label class="pr-judul">Varian (${_pr.pilih.length})</label>` + _pr.pilih.map((p, i) => {
+    const b = _prBarang(p.kode);
+    return `<div class="pr-baris">${productThumb(b.KodeBarang, b.NamaBarang, b.GambarUrl)}<div class="pr-isi"><input type="text" id="pr_v_${i}" value="${escapeHtml(p.varian)}" placeholder="Nama varian" aria-label="Nama varian ${escapeHtml(b.NamaBarang)}" autocomplete="off"
+      oninput="_pr.pilih[${i}].varian = this.value; _pr.pilih[${i}].manual = true; this.classList.remove('salah')"><small>${escapeHtml(b.NamaBarang)} · stok ${fmtNum(b.StokSekarang)}</small></div>
+      <button type="button" class="btn-icon" onclick='_prCentang(${jsArg(p.kode)}, false)' title="Lepas dari produk" aria-label="Lepas ${escapeHtml(b.NamaBarang)}">×</button></div>`;
+  }).join('') : '';
+}
+
+function _prDaftar() {
+  const q = kunciNama($('pr_cari').value).split(' ').filter(Boolean), dipilih = new Set(_pr.pilih.map(p => p.kode));
+  const list = state.barangCache.filter(b => !dipilih.has(b.KodeBarang) && (!(b.Produk && b.Varian) || _pr.awal.indexOf(b.KodeBarang) !== -1) && q.every(t => (b.NamaBarang + ' ' + b.KodeBarang).toLowerCase().includes(t)))
+    .sort((a, b) => String(a.NamaBarang).localeCompare(String(b.NamaBarang), 'id'));
+  $('prDaftar').innerHTML = list.slice(0, 60).map(b => `<label class="pr-opsi"><input type="checkbox" onchange='_prCentang(${jsArg(b.KodeBarang)}, true)'><span>${escapeHtml(b.NamaBarang)}<small>${escapeHtml(b.KodeBarang)} · stok ${fmtNum(b.StokSekarang)}${b.Status === 'Aktif' ? '' : ' · nonaktif'}</small></span></label>`).join('')
+    + (list.length > 60 ? '<div class="text-xs text-muted">Ketik untuk mempersempit daftar.</div>' : list.length ? '' : '<div class="text-sm text-muted">Tidak ada barang lain yang cocok.</div>');
+}
+
+function _prCentang(kode, ya) {
+  if (ya) {
+    const b = _prBarang(kode);
+    _pr.pilih.push({ kode: kode, varian: '', manual: false });
+    if (!$('pr_kategori').value && _pr.pilih.length === 1) $('pr_kategori').value = b.Kategori || '';
+    if (!$('pr_satuan').value && _pr.pilih.length === 1) $('pr_satuan').value = b.Satuan || '';
+  } else _pr.pilih = _pr.pilih.filter(p => p.kode !== kode);
+  if (!_pr.produkManual) $('pr_nama').value = _namaBersama(_pr.pilih.map(p => _prBarang(p.kode).NamaBarang));
+  _prIsiVarian();
+  _prPilih();
+  _prDaftar();
+}
+
+async function simpanProduk() {
+  const produk = _rapi($('pr_nama').value), pilih = _pr.pilih, ada = new Set();
+  const lepas = _pr.awal.filter(k => !pilih.some(p => p.kode === k));
+  if (!pilih.length && !lepas.length) { showToast('Centang barangnya dulu', 'warning'); return; }
+  if (pilih.length && !produk) return _bfSalah('pr_nama', 'Nama produk belum diisi');
+  for (let i = 0; i < pilih.length; i++) {
+    const k = kunciNama(pilih[i].varian);
+    if (!k) return _bfSalah('pr_v_' + i, 'Nama varian belum diisi');
+    if (ada.has(k)) return _bfSalah('pr_v_' + i, 'Varian "' + _rapi(pilih[i].varian) + '" tercantum dua kali');
+    ada.add(k);
+  }
+  const res = await api('aturProduk', {
+    produk: produk, kategori: $('pr_kategori').value.trim() ? kategoriKanonik($('pr_kategori').value) : '', satuan: $('pr_satuan').value.trim(),
+    anggota: pilih.map(p => ({ kode: p.kode, varian: _rapi(p.varian) })), lepas: lepas
+  });
+  showToast(res ? res.message : 'Error', res && res.success ? 'success' : 'danger');
+  if (!res || !res.success) return;
+  brgTerbuka.add(kunciNama(produk));
+  closeModal();
+  if ($('barangBody')) softReload(loadBarang);
+}
+
+// ----- Lengkapi foto barang dari Open Food Facts (lisensi CC BY-SA 3.0) -----
+const OFF_CARI = 'https://search.openfoodfacts.org/search?page_size=12&fields=code,product_name,brands,image_front_url&q=';
+let _fl = null;  // { antre: [kode], i, tersimpan, urut, hasil: [] }
+
+const _barangTanpaFoto = () => (state.barangCache || []).filter(b => b.Status === 'Aktif' && !b.GambarUrl);
+
+function tombolFotoKurang() {
+  const t = $('flBtn');
+  if (!t) return;
+  const n = _barangTanpaFoto().length;
+  t.hidden = !n;
+  t.textContent = 'Lengkapi foto (' + n + ' belum ada)';
+}
+
+/** kode (opsional) = hanya barang itu, misalnya varian yang baru dibuat. */
+function bukaLengkapiFoto(kode) {
+  _fl = { antre: _barangTanpaFoto().map(b => b.KodeBarang).filter(k => !kode || kode.indexOf(k) !== -1), i: 0, tersimpan: 0, urut: 0, hasil: [] };
+  tampilFotoBarang();
+}
+
+const _flBarang = () => state.barangCache.find(b => b.KodeBarang === _fl.antre[_fl.i]);
+
+function tampilFotoBarang() {
+  while (_fl.i < _fl.antre.length && !_flBarang()) _fl.i++;
+  if (_fl.i >= _fl.antre.length) {
+    openModal('Lengkapi foto', `<p>Selesai. ${_fl.tersimpan} foto tersimpan.</p>
+      <div class="modal-footer" style="margin:20px -24px -24px;"><button class="btn-primary" onclick="closeModal()">Tutup</button></div>`, { small: true });
+    return;
+  }
+  const b = _flBarang();
+  openModal(`Lengkapi foto (${_fl.i + 1} dari ${_fl.antre.length})`, `
+    <div class="fl-nama">${escapeHtml(b.NamaBarang)}<small>${escapeHtml(b.KodeBarang)} · ${escapeHtml(b.Kategori || '')}</small></div>
+    <form class="fl-cari" onsubmit="event.preventDefault(); cariFotoBarang()">
+      <input type="text" id="flKata" value="${escapeHtml(b.NamaBarang)}" aria-label="Kata cari">
+      <button type="submit" class="btn-secondary">Cari</button>
+    </form>
+    <div id="flHasil" aria-live="polite"></div>
+    <p class="text-xs text-muted mt-2">Foto dari Open Food Facts (CC BY-SA 3.0). Periksa merek dan ukurannya sebelum memilih.</p>
+    <input type="file" id="flFile" accept="image/*" hidden onchange="unggahFotoSendiri(this)">
+    <div class="modal-footer" style="margin:20px -24px -24px;">
+      <button class="btn-secondary" onclick="$('flFile').click()">Unggah foto sendiri</button>
+      <button class="btn-primary" onclick="lewatiFoto()">Lewati</button>
+    </div>`, { small: true });
+  cariFotoBarang();
+}
+
+function lewatiFoto() { _fl.i++; tampilFotoBarang(); }
+
+async function _cariOff(kata) {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 15000);
+  try {
+    const r = await fetch(OFF_CARI + encodeURIComponent(kata), { signal: c.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return ((await r.json()).hits || []).filter(h => h.image_front_url && /^\d+$/.test(h.code));
+  } finally { clearTimeout(t); }
+}
+
+async function cariFotoBarang() {
+  const kata = $('flKata').value.trim(), urut = ++_fl.urut;
+  const box = () => urut === _fl.urut && $('flHasil');  // hasil pencarian lama diabaikan
+  if (!kata) return;
+  box().innerHTML = '<div class="fl-pesan">Mencari…</div>';
+  try {
+    let hasil = await _cariOff(kata);
+    // Ukuran dan kemasan sering membuat hasil kosong
+    const pendek = kata.replace(/\b\d+([.,]\d+)?\s*(kg|gr|g|ml|l|ltr|liter)\b|\b(pouch|botol|kaleng|sachet|galon|bantal|pcs|isi)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    if (!hasil.length && pendek && pendek !== kata) hasil = await _cariOff(pendek);
+    if (!box()) return;
+    _fl.hasil = hasil;
+    box().innerHTML = hasil.length ? '<div class="fl-kisi">' + hasil.map((h, i) => {
+      const merek = [].concat(h.brands || []).join(', ').replace(/\b\w\w:/g, '').replace(/-/g, ' ');
+      return `<button type="button" class="fl-pilih" onclick="pilihFotoOff(${i})">
+        <img src="${escapeHtml(h.image_front_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">
+        <span>${escapeHtml(h.product_name || 'Tanpa nama')}<small>${escapeHtml(merek)}</small></span></button>`;
+    }).join('') + '</div>' : '<div class="fl-pesan">Tidak ditemukan. Coba kata lain, unggah foto sendiri, atau lewati.</div>';
+  } catch (e) {
+    if (box()) box().innerHTML = '<div class="fl-pesan">Pencarian gagal. Periksa internet, lalu tekan Cari lagi.</div>';
+  }
+}
+
+async function pilihFotoOff(i) {
+  const h = _fl.hasil[i];
+  await _simpanFotoLengkap(async () => {
+    const r = await fetch(h.image_front_url);
+    if (!r.ok) throw new Error('Gambar tidak bisa diambil');
+    return gambarUnggah(await r.blob(), 800);
+  }, 'https://world.openfoodfacts.org/product/' + h.code);
+}
+
+async function unggahFotoSendiri(input) {
+  const f = input.files && input.files[0];
+  input.value = '';
+  if (f) await _simpanFotoLengkap(() => gambarUnggah(f, 800), '');
+}
+
+async function _simpanFotoLengkap(ambil, sumber) {
+  const fl = _fl, b = _flBarang();
+  if (!b || fl.sibuk) return;
+  fl.sibuk = true;
+  try {
+    const url = await ambil();
+    const res = await api('uploadGambarBarang', b.KodeBarang, url.split(',')[1], 'image/jpeg', sumber);
+    if (!res || !res.success) { showToast(res ? res.message : 'Error', 'danger'); return; }
+    b.GambarUrl = url;  // langsung tampil; URL Drive menyusul saat daftar disegarkan
+    b.GambarSumber = sumber;
+    fl.tersimpan++;
+    if ($('barangBody')) filterBarang();
+    tombolFotoKurang();
+    if ($('flHasil') && _fl === fl && _flBarang() === b) lewatiFoto();  // modal belum ditutup
+  } catch (e) {
+    showToast(apiErrorMessage(e, 'Foto gagal disimpan'), 'danger');
+  } finally { fl.sibuk = false; }
+}
+
+async function deleteBarangConfirm(kode, nama) {
+  if (!confirm('Hapus barang "' + nama + '"?\nBarang dengan stok tidak bisa dihapus.')) return;
+  const res = await api('deleteBarang', kode);
+  if (res && res.success) {
+    showToast(res.message, 'success');
+    softReload(loadBarang);
+  } else {
+    showToast(res ? res.message : 'Error', 'danger');
+  }
+}
+</script>

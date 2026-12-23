@@ -23,7 +23,7 @@ function initialSetup() {
     ].concat(USER_KOLOM_OWNER),
     Barang: [
       'KodeBarang', 'NamaBarang', 'Kategori', 'Satuan',
-      'HargaJual', 'StokMinimum', 'Status', 'DibuatPada', 'Gambar'
+      'HargaJual', 'StokMinimum', 'Status', 'DibuatPada', 'Gambar', 'Produk', 'Varian'
     ].concat(BARANG_KOLOM_WEB),
     Kontak: KONTAK_HEADERS,
     Pembelian: [

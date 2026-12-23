@@ -1786,142 +1786,6 @@ function renderStokAlert(items) {
   </table></div>`;
 }
 
-// ===== BARANG =====
-async function renderBarang() {
-  const isAdmin = state.user.role === 'Admin';
-  $('pageContent').innerHTML = `
-    <div class="filter-bar">
-      <input type="text" id="barangSearch" class="search-input" placeholder="Cari nama atau kode barang..." oninput="filterBarang()">
-      ${isAdmin ? '<button class="btn-secondary" id="flBtn" onclick="bukaLengkapiFoto()" hidden></button><button class="btn-primary" onclick="showAddBarangModal()">+ Tambah Barang</button>' : ''}
-    </div>
-    <div id="barangBody"></div>
-  `;
-  await loadBarang();
-}
-
-async function loadBarang() {
-  return apiCached('getBarang', res => {
-  if (!res || !res.success) {
-    $('barangBody').innerHTML = '<div class="empty-state">Gagal memuat</div>';
-    return;
-  }
-  setBarangCache(res.data);
-  filterBarang();
-  tombolFotoKurang();
-  });
-}
-
-function filterBarang() {
-  const q = ($('barangSearch').value || '').toLowerCase();
-  const filtered = state.barangCache.filter(b =>
-    String(b.NamaBarang).toLowerCase().includes(q) ||
-    String(b.KodeBarang).toLowerCase().includes(q) ||
-    String(b.Kategori).toLowerCase().includes(q)
-  );
-  renderBarangTable(filtered);
-}
-
-function renderBarangTable(data) {
-  const isAdmin = state.user.role === 'Admin';
-  if (data.length === 0) {
-    $('barangBody').innerHTML = '<div class="card"><div class="empty-state"><div class="icon">🏷️</div>Belum ada barang' + (isAdmin ? '. Klik "Tambah Barang" untuk mulai.' : '') + '</div></div>';
-    return;
-  }
-  const rows = data.map(b => `
-    <tr>
-      <td class="font-mono text-xs">${escapeHtml(b.KodeBarang)}</td>
-      <td class="fw-600"><div class="item-cell">${productThumb(b.KodeBarang, b.NamaBarang, b.GambarUrl)}<span>${escapeHtml(b.NamaBarang)}</span></div></td>
-      <td>${escapeHtml(b.Kategori)}</td>
-      <td>${escapeHtml(b.Satuan)}</td>
-      <td class="num">${fmtRp(b.HargaJual)}${_promoBarang(b) ? `<div class="text-xs text-muted">promo ${fmtRp(b.HargaPromo)}</div>` : ''}</td>
-      <td class="num">
-        <span class="badge ${b.StokSekarang <= b.StokMinimum ? (b.StokSekarang <= 0 ? 'danger' : 'warning') : 'success'}">
-          ${fmtNum(b.StokSekarang)}
-        </span>${b.Dipesan ? `<div class="text-xs text-muted">dipesan ${fmtNum(b.Dipesan)}</div>` : ''}${b.Dipesan > b.StokSekarang ? `<div class="text-xs or-awas">kurang ${fmtNum(b.Dipesan - Math.max(0, b.StokSekarang))}</div>` : ''}
-      </td>
-      <td class="num text-muted">${fmtNum(b.StokMinimum)}</td>
-      <td><span class="badge ${b.Status === 'Aktif' ? 'success' : 'neutral'}">${b.Status}</span></td>
-      <td class="row-actions"><button class="btn-sm btn-secondary" onclick='showHargaModal(${jsArg(b.KodeBarang)})'>Ubah harga</button>
-      ${isAdmin ? `<button class="btn-icon edit" onclick='editBarang(${jsArg(b.KodeBarang)})' title="Edit">✎</button>
-        <button class="btn-icon" onclick='deleteBarangConfirm(${jsArg(b.KodeBarang)}, ${jsArg(b.NamaBarang)})' title="Hapus">×</button>` : ''}</td>
-    </tr>
-  `).join('');
-
-  $('barangBody').innerHTML = `<div class="card"><div class="table-wrap"><table class="table">
-    <thead><tr>
-      <th>Kode</th><th>Nama</th><th>Kategori</th><th>Satuan</th>
-      <th class="num">Harga Jual</th><th class="num">Stok</th><th class="num">Min</th><th>Status</th><th></th>
-    </tr></thead>
-    <tbody>${rows}</tbody>
-  </table></div></div>`;
-}
-
-function showAddBarangModal(barang) {
-  const isEdit = !!barang;
-  const html = `
-    <div class="form-grid">
-      <div class="field">
-        <label>Kode Barang *</label>
-        <input type="text" id="b_kode" value="${escapeHtml(barang ? barang.KodeBarang : '')}" ${isEdit ? 'readonly' : ''}>
-      </div>
-      <div class="field">
-        <label>Nama Barang *</label>
-        <input type="text" id="b_nama" value="${escapeHtml(barang ? barang.NamaBarang : '')}">
-      </div>
-      <div class="field">
-        <label>Kategori</label>
-        <input type="text" id="b_kategori" value="${escapeHtml(barang ? barang.Kategori : 'Umum')}" placeholder="contoh: Sembako, Minuman">
-      </div>
-      <div class="field">
-        <label>Satuan *</label>
-        <input type="text" id="b_satuan" value="${escapeHtml(barang ? barang.Satuan : '')}" placeholder="pcs, kg, box, dll">
-      </div>
-      <div class="field">
-        <label>Harga Jual</label>
-        <input type="number" id="b_harga" value="${barang ? barang.HargaJual : 0}" min="0">
-      </div>
-      <div class="field">
-        <label>Stok Minimum</label>
-        <input type="number" id="b_min" value="${barang ? barang.StokMinimum : 0}" min="0">
-      </div>
-      ${isEdit ? `
-      <div class="field">
-        <label>Status</label>
-        <select id="b_status">
-          <option value="Aktif" ${barang.Status === 'Aktif' ? 'selected' : ''}>Aktif</option>
-          <option value="Nonaktif" ${barang.Status === 'Nonaktif' ? 'selected' : ''}>Nonaktif</option>
-        </select>
-      </div>
-      ` : ''}
-      <div class="field full">
-        <label for="b_deskripsi">Deskripsi di toko online</label>
-        <textarea id="b_deskripsi" rows="2" maxlength="600" placeholder="contoh: ukuran, isi, keunggulan">${escapeHtml(barang ? barang.Deskripsi || '' : '')}</textarea>
-        <label class="kt-buka mt-2"><input type="checkbox" id="b_web" ${barang && barang.TampilWeb === false ? '' : 'checked'}> <span>Tampilkan di toko online</span></label>
-        <label class="kt-buka mt-2"><input type="checkbox" id="b_po" ${barang && barang.PreOrder === false ? '' : 'checked'}> <span>Boleh pre order<small>Pembeli bisa memesan melebihi stok.</small></span></label>
-      </div>
-      <div class="field full">
-        <label>Foto Produk</label>
-        <div class="foto-row">
-          <div class="foto-preview" id="fotoPreview"></div>
-          <div class="foto-actions">
-            <input type="file" id="b_foto" accept="image/*" style="display:none" onchange="onPickFoto(this)">
-            <button type="button" class="btn-secondary btn-sm" onclick="$('b_foto').click()">Pilih Foto</button>
-            <button type="button" class="btn-secondary btn-sm" id="fotoRemoveBtn" onclick="removeFoto()">Hapus Foto</button>
-            <div class="text-xs text-muted mt-2">Otomatis dikecilkan. Format JPG/PNG/WebP.</div>
-          </div>
-        </div>
-      </div>
-    </div>
-    <div class="modal-footer" style="margin:20px -24px -24px;">
-      <button class="btn-secondary" onclick="closeModal()">Batal</button>
-      <button class="btn-primary" onclick="saveBarang(${isEdit})">${isEdit ? 'Simpan Perubahan' : 'Tambah Barang'}</button>
-    </div>
-  `;
-  openModal(isEdit ? 'Edit Barang' : 'Tambah Barang Baru', html, { small: true });
-  _foto = { existingUrl: (barang && barang.GambarUrl) || '', pending: null, remove: false };
-  refreshFotoPreview();
-}
-
 // ----- Foto produk di form barang -----
 let _foto = { existingUrl: '', pending: null, remove: false };
 
@@ -1980,177 +1844,6 @@ function removeFoto() {
   _foto.pending = null;
   _foto.remove = true;
   refreshFotoPreview();
-}
-
-async function saveBarang(isEdit) {
-  const data = {
-    kodeBarang: $('b_kode').value.trim(),
-    namaBarang: $('b_nama').value.trim(),
-    kategori: $('b_kategori').value.trim(),
-    satuan: $('b_satuan').value.trim(),
-    hargaJual: Number($('b_harga').value) || 0,
-    stokMinimum: Number($('b_min').value) || 0,
-    deskripsi: $('b_deskripsi').value.trim(),
-    tampilWeb: $('b_web').checked,
-    preOrder: $('b_po').checked
-  };
-  if (isEdit) data.status = $('b_status').value;
-  if (!data.kodeBarang || !data.namaBarang || !data.satuan) {
-    showToast('Lengkapi field wajib', 'warning');
-    return;
-  }
-  let res;
-  if (isEdit) {
-    res = await api('updateBarang', data.kodeBarang, data);
-  } else {
-    res = await api('addBarang', data);
-  }
-  if (res && res.success) {
-    showToast(res.message, 'success');
-    // Foto diproses setelah barang tersimpan; gagal foto tidak membatalkan barang.
-    let fotoRes = null;
-    if (_foto.pending) {
-      fotoRes = await api('uploadGambarBarang', data.kodeBarang, _foto.pending.split(',')[1], 'image/jpeg');
-    } else if (_foto.remove && _foto.existingUrl) {
-      fotoRes = await api('hapusGambarBarang', data.kodeBarang);
-    }
-    if (fotoRes && !fotoRes.success) showToast('Barang tersimpan, tapi foto gagal: ' + fotoRes.message, 'warning');
-    _foto = { existingUrl: '', pending: null, remove: false };
-    closeModal();
-    if ($('barangBody')) softReload(loadBarang);
-    else if ($('ktTabel')) muatOrTab();  // dibuka dari Orders → Katalog & Harga
-  } else {
-    showToast(res ? res.message : 'Error', 'danger');
-  }
-}
-
-function editBarang(kode) {
-  const b = state.barangCache.find(x => x.KodeBarang === kode);
-  if (b) showAddBarangModal(b);
-}
-
-// ----- Lengkapi foto barang dari Open Food Facts (lisensi CC BY-SA 3.0) -----
-const OFF_CARI = 'https://search.openfoodfacts.org/search?page_size=12&fields=code,product_name,brands,image_front_url&q=';
-let _fl = null;  // { antre: [kode], i, tersimpan, urut, hasil: [] }
-
-const _barangTanpaFoto = () => (state.barangCache || []).filter(b => b.Status === 'Aktif' && !b.GambarUrl);
-
-function tombolFotoKurang() {
-  const t = $('flBtn');
-  if (!t) return;
-  const n = _barangTanpaFoto().length;
-  t.hidden = !n;
-  t.textContent = 'Lengkapi foto (' + n + ' belum ada)';
-}
-
-function bukaLengkapiFoto() {
-  _fl = { antre: _barangTanpaFoto().map(b => b.KodeBarang), i: 0, tersimpan: 0, urut: 0, hasil: [] };
-  tampilFotoBarang();
-}
-
-const _flBarang = () => state.barangCache.find(b => b.KodeBarang === _fl.antre[_fl.i]);
-
-function tampilFotoBarang() {
-  while (_fl.i < _fl.antre.length && !_flBarang()) _fl.i++;
-  if (_fl.i >= _fl.antre.length) {
-    openModal('Lengkapi foto', `<p>Selesai. ${_fl.tersimpan} foto tersimpan.</p>
-      <div class="modal-footer" style="margin:20px -24px -24px;"><button class="btn-primary" onclick="closeModal()">Tutup</button></div>`, { small: true });
-    return;
-  }
-  const b = _flBarang();
-  openModal(`Lengkapi foto (${_fl.i + 1} dari ${_fl.antre.length})`, `
-    <div class="fl-nama">${escapeHtml(b.NamaBarang)}<small>${escapeHtml(b.KodeBarang)} · ${escapeHtml(b.Kategori || '')}</small></div>
-    <form class="fl-cari" onsubmit="event.preventDefault(); cariFotoBarang()">
-      <input type="text" id="flKata" value="${escapeHtml(b.NamaBarang)}" aria-label="Kata cari">
-      <button type="submit" class="btn-secondary">Cari</button>
-    </form>
-    <div id="flHasil" aria-live="polite"></div>
-    <p class="text-xs text-muted mt-2">Foto dari Open Food Facts (CC BY-SA 3.0). Periksa merek dan ukurannya sebelum memilih.</p>
-    <input type="file" id="flFile" accept="image/*" hidden onchange="unggahFotoSendiri(this)">
-    <div class="modal-footer" style="margin:20px -24px -24px;">
-      <button class="btn-secondary" onclick="$('flFile').click()">Unggah foto sendiri</button>
-      <button class="btn-primary" onclick="lewatiFoto()">Lewati</button>
-    </div>`, { small: true });
-  cariFotoBarang();
-}
-
-function lewatiFoto() { _fl.i++; tampilFotoBarang(); }
-
-async function _cariOff(kata) {
-  const c = new AbortController(), t = setTimeout(() => c.abort(), 15000);
-  try {
-    const r = await fetch(OFF_CARI + encodeURIComponent(kata), { signal: c.signal });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    return ((await r.json()).hits || []).filter(h => h.image_front_url && /^\d+$/.test(h.code));
-  } finally { clearTimeout(t); }
-}
-
-async function cariFotoBarang() {
-  const kata = $('flKata').value.trim(), urut = ++_fl.urut;
-  const box = () => urut === _fl.urut && $('flHasil');  // hasil pencarian lama diabaikan
-  if (!kata) return;
-  box().innerHTML = '<div class="fl-pesan">Mencari…</div>';
-  try {
-    let hasil = await _cariOff(kata);
-    // Ukuran dan kemasan sering membuat hasil kosong
-    const pendek = kata.replace(/\b\d+([.,]\d+)?\s*(kg|gr|g|ml|l|ltr|liter)\b|\b(pouch|botol|kaleng|sachet|galon|bantal|pcs|isi)\b/gi, ' ').replace(/\s+/g, ' ').trim();
-    if (!hasil.length && pendek && pendek !== kata) hasil = await _cariOff(pendek);
-    if (!box()) return;
-    _fl.hasil = hasil;
-    box().innerHTML = hasil.length ? '<div class="fl-kisi">' + hasil.map((h, i) => {
-      const merek = [].concat(h.brands || []).join(', ').replace(/\b\w\w:/g, '').replace(/-/g, ' ');
-      return `<button type="button" class="fl-pilih" onclick="pilihFotoOff(${i})">
-        <img src="${escapeHtml(h.image_front_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">
-        <span>${escapeHtml(h.product_name || 'Tanpa nama')}<small>${escapeHtml(merek)}</small></span></button>`;
-    }).join('') + '</div>' : '<div class="fl-pesan">Tidak ditemukan. Coba kata lain, unggah foto sendiri, atau lewati.</div>';
-  } catch (e) {
-    if (box()) box().innerHTML = '<div class="fl-pesan">Pencarian gagal. Periksa internet, lalu tekan Cari lagi.</div>';
-  }
-}
-
-async function pilihFotoOff(i) {
-  const h = _fl.hasil[i];
-  await _simpanFotoLengkap(async () => {
-    const r = await fetch(h.image_front_url);
-    if (!r.ok) throw new Error('Gambar tidak bisa diambil');
-    return gambarUnggah(await r.blob(), 800);
-  }, 'https://world.openfoodfacts.org/product/' + h.code);
-}
-
-async function unggahFotoSendiri(input) {
-  const f = input.files && input.files[0];
-  input.value = '';
-  if (f) await _simpanFotoLengkap(() => gambarUnggah(f, 800), '');
-}
-
-async function _simpanFotoLengkap(ambil, sumber) {
-  const fl = _fl, b = _flBarang();
-  if (!b || fl.sibuk) return;
-  fl.sibuk = true;
-  try {
-    const url = await ambil();
-    const res = await api('uploadGambarBarang', b.KodeBarang, url.split(',')[1], 'image/jpeg', sumber);
-    if (!res || !res.success) { showToast(res ? res.message : 'Error', 'danger'); return; }
-    b.GambarUrl = url;  // langsung tampil; URL Drive menyusul saat daftar disegarkan
-    b.GambarSumber = sumber;
-    fl.tersimpan++;
-    if ($('barangBody')) filterBarang();
-    tombolFotoKurang();
-    if ($('flHasil') && _fl === fl && _flBarang() === b) lewatiFoto();  // modal belum ditutup
-  } catch (e) {
-    showToast(apiErrorMessage(e, 'Foto gagal disimpan'), 'danger');
-  } finally { fl.sibuk = false; }
-}
-
-async function deleteBarangConfirm(kode, nama) {
-  if (!confirm('Hapus barang "' + nama + '"?\nBarang dengan stok tidak bisa dihapus.')) return;
-  const res = await api('deleteBarang', kode);
-  if (res && res.success) {
-    showToast(res.message, 'success');
-    softReload(loadBarang);
-  } else {
-    showToast(res ? res.message : 'Error', 'danger');
-  }
 }
 
 // ===== KONTAK (pelanggan & pemasok) =====
@@ -2857,11 +2550,14 @@ function bpRender(q) {
   const toks = String(q || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
   let hasil = bpIndex().filter(x => toks.every(t => x.key.indexOf(t) !== -1)).map(x => x.b);
   if (bp.j !== 'pb') hasil.sort((a, b) => (_bpBisa(b) ? 1 : 0) - (_bpBisa(a) ? 1 : 0));  // stok ada dulu
+  if (bp.j === 'pb') hasil = _bpDenganProduk(hasil);
   hasil = hasil.slice(0, BP_MAX);
   bp.items = hasil;
   bp.active = hasil.findIndex(_bpBisa);
   const el = bpEl();
   el.innerHTML = hasil.length ? hasil.map((b, k) => {
+    if (b.anggota) return `<div class="bp-opt${k === bp.active ? ' active' : ''}" role="option" aria-selected="${k === bp.active}" onclick="bpChoose(${k})">
+      <span class="bp-nama">${escapeHtml(b.NamaBarang)}</span><span class="bp-meta">Isi ${b.anggota.length} varian sekaligus</span></div>`;
     const bisa = _bpBisa(b);
     const meta = escapeHtml(b.KodeBarang) + (bp.j !== 'pb' ? ' · stok ' + fmtNum(b.StokSekarang) : '') + (b.Satuan ? ' ' + escapeHtml(b.Satuan) : '') + (bp.j !== 'pb' && b.Dipesan ? ' · dipesan ' + fmtNum(b.Dipesan) : '');
     return `<div class="bp-opt${k === bp.active ? ' active' : ''}${bisa ? '' : ' disabled'}" role="option" aria-selected="${k === bp.active}" onclick="bpChoose(${k})">
@@ -2870,6 +2566,45 @@ function bpRender(q) {
   el.hidden = false;
   const inp = $(bp.j + '_bp_' + bp.i);
   if (inp) inp.setAttribute('aria-expanded', 'true');
+}
+
+/** Pembelian: sisipkan pilihan "satu produk, semua varian" di atas varian pertamanya. */
+function _bpDenganProduk(list) {
+  const per = {};
+  list.forEach(b => { if (b.Produk && b.Varian) { const k = kunciNama(b.Produk); (per[k] = per[k] || []).push(b); } });
+  const sudah = {};
+  return list.reduce((h, b) => {
+    const k = b.Produk && b.Varian ? kunciNama(b.Produk) : '';
+    if (k && per[k].length > 1 && !sudah[k]) { sudah[k] = true; h.push({ NamaBarang: b.Produk, anggota: per[k] }); }
+    h.push(b);
+    return h;
+  }, []);
+}
+
+/** Satu baris per varian; jumlah kosong diabaikan saat disimpan. */
+function _pbIsiProduk(i, g) {
+  const ada = pembelianItems.filter((it, n) => n !== i).map(it => it.kodeBarang);
+  const baru = g.anggota.filter(b => ada.indexOf(b.KodeBarang) === -1);
+  if (!baru.length) { showToast('Semua varian ' + g.NamaBarang + ' sudah ada di daftar', 'warning'); return; }
+  pembelianItems.splice(i, 1, ...baru.map(b => ({ kodeBarang: b.KodeBarang, namaBarang: b.NamaBarang, qty: 0, hargaBeli: 0, subTotal: 0, grup: kunciNama(g.NamaBarang) })));
+  renderPembelianItems();
+  focusSel('pb_qty_' + i);
+}
+
+/** Harga beli varian yang pertama diisi disalin ke varian lain yang belum diisi sendiri. */
+function _pbSalinHarga(idx) {
+  const it = pembelianItems[idx];
+  if (!it.grup) return;
+  const teman = pembelianItems.filter(x => x.grup === it.grup);
+  if (!teman.some(x => x.sumberHarga)) it.sumberHarga = true;
+  if (!it.sumberHarga) { it.hargaSendiri = true; return; }
+  pembelianItems.forEach((x, n) => {
+    if (n === idx || x.grup !== it.grup || x.hargaSendiri) return;
+    x.hargaBeli = it.hargaBeli;
+    x.subTotal = Math.round(x.qty * x.hargaBeli * 100) / 100;
+    if ($('pb_harga_' + n)) $('pb_harga_' + n).value = fmtNumPlain(x.hargaBeli);
+    if ($('pb_sub_' + n)) $('pb_sub_' + n).value = Math.round(x.subTotal);
+  });
 }
 
 function bpMove(step) {
@@ -2891,6 +2626,7 @@ function bpChoose(k) {
   if (!_bpBisa(b)) { showToast(b.NamaBarang + ': stok habis', 'warning'); return; }
   const j = bp.j, i = bp.i;
   bpClose();
+  if (b.anggota) { _pbIsiProduk(i, b); return; }
   if (j === 'pj') updatePjItem(i, 'kodeBarang', b.KodeBarang);
   else if (j === 'or') updateOrItem(i, 'kode', b.KodeBarang);
   else updatePbItem(i, 'kodeBarang', b.KodeBarang);
@@ -2960,6 +2696,9 @@ function focusItemPicker(j, i, auto) {
 function itemKey(e, j, i, field) {
   if (e.key !== 'Enter') return;
   e.preventDefault();
+  // Varian satu produk: setelah harganya terisi, Enter langsung ke jumlah varian berikutnya
+  const vr = j === 'pb' ? pembelianItems : [], vi = vr[i];
+  if (vi && vi.grup && vr[i + 1] && vr[i + 1].grup === vi.grup && (field !== 'qty' || vi.hargaBeli > 0)) { focusSel('pb_qty_' + (i + 1)); return; }
   if (field === 'qty') { focusSel(j + '_harga_' + i); return; }
   if (field === 'harga') { focusSel(j + '_sub_' + i); return; }
   const items = j === 'pj' ? penjualanItems : pembelianItems;
@@ -2973,7 +2712,7 @@ function renderPembelianItems() {
   const rows = pembelianItems.map((it, i) => `
     <div class="item-row">
       <div class="field item-name"><label>Barang</label>${bpInputHtml('pb', i, it)}</div>
-      <div class="field"><label>Qty</label><input type="number" step="0.01" min="0.01" value="${it.qty}" oninput="updatePbItem(${i}, 'qty', this.value)" onkeydown="itemKey(event, 'pb', ${i}, 'qty')" id="pb_qty_${i}"></div>
+      <div class="field"><label>Qty</label><input type="number" step="0.01" min="0.01" value="${it.grup && !it.qty ? '' : it.qty}" oninput="updatePbItem(${i}, 'qty', this.value)" onkeydown="itemKey(event, 'pb', ${i}, 'qty')" id="pb_qty_${i}"></div>
       <div class="field"><label>Harga Beli</label><input type="number" step="0.01" min="0" value="${fmtNumPlain(it.hargaBeli)}" oninput="updatePbItem(${i}, 'hargaBeli', this.value)" onkeydown="itemKey(event, 'pb', ${i}, 'harga')" id="pb_harga_${i}"></div>
       <div class="field"><label>Subtotal *</label><input type="number" step="1" min="0" value="${Math.round(it.qty * it.hargaBeli)}" oninput="updatePbItem(${i}, 'subTotal', this.value)" onkeydown="itemKey(event, 'pb', ${i}, 'sub')" id="pb_sub_${i}"></div>
       <button class="btn-icon" onclick="removePembelianItem(${i})" aria-label="Hapus item">×</button>
@@ -2987,6 +2726,7 @@ function updatePbItem(idx, field, value) {
   if (field === 'kodeBarang') {
     // Hanya baris ini yang diperbarui (tanpa render ulang semua baris → fokus & isian aman)
     pembelianItems[idx].kodeBarang = value;
+    delete pembelianItems[idx].grup;  // barang diganti: bukan lagi bagian isian per varian
     const b = state.barangCache.find(x => x.KodeBarang === value);
     pembelianItems[idx].namaBarang = b ? b.NamaBarang : '';
     bpRestore('pb', idx);
@@ -3008,6 +2748,7 @@ function updatePbItem(idx, field, value) {
     it.subTotal = newSub;
     const subEl = $('pb_sub_' + idx);
     if (subEl) subEl.value = Math.round(newSub);
+    _pbSalinHarga(idx);
     calcPembelianTotal();
   } else if (field === 'subTotal') {
     // Ubah subtotal → hitung harga beli yang exact agar qty × harga = subtotal
@@ -3019,6 +2760,7 @@ function updatePbItem(idx, field, value) {
       const hargaEl = $('pb_harga_' + idx);
       if (hargaEl) hargaEl.value = fmtNumPlain(it.hargaBeli);
     }
+    _pbSalinHarga(idx);
     calcPembelianTotal();
   }
 }

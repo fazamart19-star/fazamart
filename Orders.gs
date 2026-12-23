@@ -42,7 +42,7 @@ function _hargaBerlaku(b, tgl) {
   return promo;
 }
 
-/** Ubah harga jual & harga promo (Admin dan Owner). data = { hargaJual, hargaPromo, promoMulai, promoSelesai } */
+/** Ubah harga jual & harga promo (Admin dan Owner). kodeBarang = satu kode atau array kode (semua varian). data = { hargaJual, hargaPromo, promoMulai, promoSelesai } */
 function updateHargaBarang(token, kodeBarang, data) {
   const auth = checkAuth(token);
   if (!auth.ok) return { success: false, message: auth.error };
@@ -61,16 +61,17 @@ function updateHargaBarang(token, kodeBarang, data) {
     _pastikanKolom(sheet, BARANG_KOLOM_WEB);
     const values = sheet.getDataRange().getValues();
     const h = values[0];
-    const i = values.findIndex((v, n) => n > 0 && String(v[0]).trim() === String(kodeBarang).trim());
-    if (i === -1) return { success: false, message: 'Barang tidak ditemukan' };
-    const lama = rowsToObjects([values[i]], h)[0];
+    const kode = [...new Set([].concat(kodeBarang).map(k => String(k).trim()))];
+    const baris = kode.map(k => values.findIndex((v, n) => n > 0 && String(v[0]).trim() === k));
+    if (!kode.length || baris.indexOf(-1) !== -1) return { success: false, message: 'Barang tidak ditemukan' };
     const isi = { HargaJual: harga, HargaPromo: promo || '', PromoMulai: _teksSel(mulai), PromoSelesai: _teksSel(selesai) };
-    Object.keys(isi).forEach(k => sheet.getRange(i + 1, h.indexOf(k) + 1).setValue(isi[k]));
+    baris.forEach(i => Object.keys(isi).forEach(k => sheet.getRange(i + 1, h.indexOf(k) + 1).setValue(isi[k])));
     _buangToko();
-    logActivity(auth.user.username, 'UPDATE_HARGA', kodeBarang + ' ' + Number(lama.HargaJual || 0) + ' → ' + harga +
-      ', promo ' + Number(lama.HargaPromo || 0) + ' → ' + promo + (promo ? ' (' + (mulai || '…') + ' s/d ' + (selesai || '…') + ')' : ''));
+    const lama = k => baris.map(i => Number(values[i][h.indexOf(k)] || 0)).join('/');
+    logActivity(auth.user.username, 'UPDATE_HARGA', (kode.join(', ') + ' ' + lama('HargaJual') + ' → ' + harga +
+      ', promo ' + lama('HargaPromo') + ' → ' + promo + (promo ? ' (' + (mulai || '…') + ' s/d ' + (selesai || '…') + ')' : '')).slice(0, 500));
     return {
-      success: true, message: 'Harga tersimpan',
+      success: true, message: kode.length > 1 ? 'Harga ' + kode.length + ' varian tersimpan' : 'Harga tersimpan', kode: kode,
       harga: { HargaJual: harga, HargaPromo: promo, PromoMulai: mulai, PromoSelesai: selesai }
     };
   });
@@ -284,7 +285,8 @@ function _barangToko(orders) {
       promoSampai: harga < normal && b.PromoSelesai ? formatDate(b.PromoSelesai) : '',
       stok: Math.max(0, _bulat2((stok[kode] || 0) - (dipesan[kode] || 0))),
       gambarUrl: gambarUrl_(b.Gambar, 500), deskripsi: String(b.Deskripsi || ''),
-      sumberFoto: b.Gambar ? String(b.GambarSumber || '') : ''
+      sumberFoto: b.Gambar ? String(b.GambarSumber || '') : '',
+      produk: b.Varian ? String(b.Produk || '').trim() : '', varian: b.Produk ? String(b.Varian || '').trim() : ''
     };
   });
   return hasil;

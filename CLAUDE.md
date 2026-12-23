@@ -24,6 +24,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | [MemberUi.html](MemberUi.html) | Frontend member: kartu, cari member, tukar hadiah, halaman Member & Poin, kotak poin di form Penjualan (dimuat setelah JavaScript.html) |
 | [OrdersUi.html](OrdersUi.html) | Menu Orders: Pesanan, Katalog & Harga, Kartu Toko (canvas ber-QR), pengecekan pesanan baru tiap menit (dimuat setelah MemberUi.html) |
 | [OwnerUi.html](OwnerUi.html) | Form tambah/edit user dan kartu owner (canvas ber-QR), dimuat setelah OrdersUi.html |
+| [BarangUi.html](BarangUi.html) | Daftar Barang: kode otomatis, form barang & varian, tabel berkelompok, Kelompokkan varian, Lengkapi foto (dimuat setelah OwnerUi.html) |
 | [KartuMember.html](KartuMember.html), [QrCode.html](QrCode.html) | Tampilan kartu member & pembuat QR tanpa pustaka; dipakai aplikasi dan `pages/member.html` |
 | [Stylesheet.html](Stylesheet.html) | All CSS (custom variables, dark theme, components) |
 | [LoginAssets.html](LoginAssets.html) | Login hero photo + logo as inline base64 CSS |
@@ -95,6 +96,12 @@ All functions exposed to the frontend are plain GAS global functions, called wit
 - Cek Harian keeps a draft of fields the user typed (`data-draft` attributes → localStorage `fm_cekdraft_<user>`, same `tanggalCek` only). The draft is restored by `applyCekDraft` and cleared on submit or manual logout. Enter moves to the next input (`cekEnterNav`).
 - `getBatch(token, [{fn, args}])` runs many whitelisted read functions (`BATCH_FNS`) in one execution inside `_readOnly`; used by the frontend prefetch. Add new page read functions to `BATCH_FNS` only if they never write.
 
+**Varian** (`addBarang`, `updateBarang`, `aturProduk` in Code.gs; `BarangUi.html`): every variant is an ordinary `Barang` row with its own code, stock, price and photo. `Barang.Produk` + `Barang.Varian` only mark the group, and `NamaBarang` is always the full name (`Produk + ' ' + Varian`, composed on the server). So FIFO, reports, Cek Harian, points and orders know nothing about variants; keep it that way. Members are matched with `_kunciNama(Produk)` / `anggotaProduk`; a group with one member is shown as an ordinary item.
+- `aturProduk` groups existing items, renames a product and releases variants. It never touches codes, lots or transactions.
+- The item code is built in the browser (`buatKodeBarang`) and sent with `otomatis: true`; the server only resolves clashes (`-2`, `-3`). A typed code that clashes is refused. Codes still present in `InventoryLot` are never reused, and `_kodeBermasalah` refuses codes Google Sheets would turn into a date or number (`MAR-1`, `1E5`, `0899`). Codes never change after creation.
+- `updateHargaBarang` accepts one code or an array (all variants). In Pembelian, choosing a product adds one row per variant (`_pbIsiProduk`); rows without a quantity are ignored on save.
+- `pages/toko.html` shows one card per product; the cart and orders stay per variant code.
+
 **Foto barang**: `Barang.Gambar` is a Drive file ID. "Lengkapi foto" in Daftar Barang (Admin) searches Open Food Facts from the browser (`cariFotoBarang`), and nothing is saved until the admin picks a photo. `Barang.GambarSumber` holds the product page URL (column created on first upload); it is validated server-side, cleared by a manual upload or delete, and `pages/toko.html` must show its credit (CC BY-SA 3.0).
 
 **Kontak**: transactions keep the *name* (`Penjualan.Pelanggan`, `Pembelian.Supplier`, `HutangPiutang.Pihak`); no contact ID is stored on them. A `Kontak` row is matched by `_kunciNama` (case/space-insensitive; `Umum`/`-` are never contacts), so names must stay unique, and rename/merge must rewrite all three columns (`_gantiNamaTransaksi`). The sheet is created on first write (`_sheetKontak`). Forms use a native `<datalist>` plus `namaKanonik`. **Rekap pengingat** (`getRekapKontak` → `showRekap`): sent to the customer, so never include HPP/laba; the image is drawn on a canvas (`_rkLukis`) and the print/PDF document is `rekapPrintDoc` — change both together.
@@ -144,7 +151,7 @@ Single-page application. Page state is a global `state` object; navigation calls
 Defined in `Setup.gs → initialSetup()`. Key sheets:
 
 - **Users**: Username, PasswordHash (SHA-256 + salt), NamaLengkap, Email, Role, Status, DibuatPada, Foto, NoHP, Sejak, NomorOwner, KodeOwner, TampilPublik
-- **Barang**: KodeBarang (PK), NamaBarang, Kategori, Satuan, HargaJual, StokMinimum, Status
+- **Barang**: KodeBarang (PK), NamaBarang, Kategori, Satuan, HargaJual, StokMinimum, Status, DibuatPada, Gambar, Produk, Varian
 - **Pembelian / Penjualan**: transaction headers with soft-delete columns (StatusRecord, DiubahOleh, DiubahPada, DihapusOleh, DihapusPada)
 - **InventoryLot**: IDLot, KodeBarang, QtyAwal, SisaQty, HargaBeli, IDPembelian, Status
 - **HutangPiutang / Angsuran**: tracks payables/receivables and installment payments

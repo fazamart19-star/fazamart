@@ -55,6 +55,7 @@ function _apiFns() {
     addBarang:             { fn: addBarang, auth: 'Admin' },
     updateBarang:          { fn: updateBarang, auth: 'Admin' },
     deleteBarang:          { fn: deleteBarang, auth: 'Admin' },
+    aturProduk:            { fn: aturProduk, auth: 'Admin' },
     uploadGambarBarang:    { fn: uploadGambarBarang, auth: 'Admin' },
     hapusGambarBarang:     { fn: hapusGambarBarang, auth: 'Admin' },
 
