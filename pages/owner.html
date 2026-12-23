@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0f1b33">
+  <title>Verifikasi Owner Faza Mart</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <?!= include('KartuMember'); ?>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root { --brand: #f26522; --brand-dark: #b9430a; --navy: #0f1b33; --text: #1a1f2e; --muted: #5d6679; --line: #e6eaf2; --sah: #15803d; --tolak: #b3261e; }
+    body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; background: #f3f6fb; color: var(--text); font-size: 16px; line-height: 1.5; -webkit-font-smoothing: antialiased; min-height: 100vh; }
+    :focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
+    header { background: linear-gradient(135deg, #16264d, var(--navy) 60%, #0a1326); padding: calc(20px + env(safe-area-inset-top)) 20px 150px; position: relative; overflow: hidden; }
+    header::after { content: ''; position: absolute; width: 260px; height: 260px; border-radius: 50%; right: -120px; top: -150px; background: linear-gradient(200deg, #ff8a4c, var(--brand)); }
+    .merek { display: flex; align-items: center; gap: 10px; max-width: 460px; margin: 0 auto; } .merek img:first-child { height: 44px; } .merek img:last-child { height: 20px; }
+    main { max-width: 460px; margin: -118px auto 0; padding: 0 16px calc(32px + env(safe-area-inset-bottom)); position: relative; }
+    .kotak { background: #fff; border-radius: 24px; box-shadow: 0 18px 44px -22px rgba(15, 27, 51, .45); overflow: hidden; }
+    .hasil { display: flex; align-items: center; gap: 13px; padding: 17px 20px; color: #fff; background: var(--sah); }
+    .hasil.tolak { background: var(--tolak); } .hasil.belum { background: #475069; }
+    .hasil svg { flex: none; width: 38px; height: 38px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    h1 { font-size: 20px; font-weight: 800; line-height: 1.2; letter-spacing: -.01em; } .hasil p { font-size: 14.5px; }
+    .isi { padding: 24px 20px 22px; }
+    .orang { text-align: center; }
+    .foto { width: min(236px, 66vw); aspect-ratio: .9; margin: 0 auto 18px; border-radius: 26px; border: 6px solid var(--brand); background: #24365f; color: #fff; overflow: hidden; display: grid; place-items: center; font-size: 84px; font-weight: 800; }
+    .foto img { width: 100%; height: 100%; object-fit: cover; }
+    .nama { font-size: 25px; font-weight: 800; line-height: 1.2; letter-spacing: -.02em; overflow-wrap: anywhere; }
+    .pita { display: inline-block; margin-top: 10px; background: var(--brand-dark); color: #fff; font-weight: 800; font-size: 14px; letter-spacing: .2em; padding: 4px 14px 4px 17px; border-radius: 30px; }
+    dl { margin-top: 20px; border-top: 1px solid var(--line); } dl div { display: flex; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+    dt { color: var(--muted); } dd { font-weight: 700; text-align: right; overflow-wrap: anywhere; min-width: 0; } dd a { color: var(--brand-dark); }
+    .cocok { margin-top: 18px; background: #fff6e5; color: #6f3d05; border-radius: 14px; padding: 13px 15px; font-size: 15px; }
+    .tombol { display: block; width: 100%; border: 0; cursor: pointer; font: inherit; background: var(--brand-dark); color: #fff; font-weight: 700; border-radius: 14px; padding: 13px; margin-top: 18px; text-align: center; text-decoration: none; }
+    footer { text-align: center; color: var(--muted); font-size: 14px; padding: 20px 10px 0; overflow-wrap: anywhere; }
+    .rangka { height: 480px; background: linear-gradient(100deg, #fff 30%, #eef1f7 50%, #fff 70%) 0 0 / 300% 100%; animation: geser 1.4s infinite linear; }
+    @keyframes geser { from { background-position: 100% 0; } to { background-position: -50% 0; } }
+    @media (prefers-reduced-motion: reduce) { .rangka { animation: none; } }
+  </style>
+</head>
+<body>
+  <header><div class="merek" id="merek"></div></header>
+  <main id="isi" aria-live="polite"><div class="kotak rangka"></div></main>
+<script>
+(function () {
+  'use strict';
+  var API = '__API_URL__';
+  var F = window.fmMember, esc = F.esc, isi = document.getElementById('isi'), urut = 0;
+  var IKON = {
+    sah: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 14.6 4.6 18 4.4 18.9 7.6 21.7 9.5 20.5 12.7 21.7 15.9 18.9 17.8 18 21 14.6 20.8 12 22.9 9.4 20.8 6 21 5.1 17.8 2.3 15.9 3.5 12.7 2.3 9.5 5.1 7.6 6 4.4 9.4 4.6z"/><path d="m8.3 12.8 2.6 2.6 4.9-5.2"/></svg>',
+    tolak: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="m8.8 8.8 6.4 6.4m0-6.4-6.4 6.4"/></svg>',
+    belum: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M12 7v6m0 3.6v.1"/></svg>'
+  };
+  document.getElementById('merek').innerHTML = '<img src="' + F.logoIkon + '" alt=""><img src="' + F.logoTulisan + '" alt="Faza Mart">';
+
+  function hasil(jenis, judul, ket) {
+    return '<div class="hasil ' + jenis + '">' + IKON[jenis] + '<div><h1>' + esc(judul) + '</h1><p>' + esc(ket) + '</p></div></div>';
+  }
+  function baris(l, v) { return v ? '<div><dt>' + l + '</dt><dd>' + v + '</dd></div>' : ''; }
+  function wa(hp) { var d = String(hp).replace(/\D/g, ''); return 'https://wa.me/' + (d.charAt(0) === '0' ? '62' + d.slice(1) : d); }
+
+  function gagal(jenis, judul, ket, pesan) {
+    document.title = judul;
+    isi.innerHTML = '<section class="kotak">' + hasil(jenis, judul, ket) + '<div class="isi"><p>' + esc(pesan) + '</p>' +
+      (jenis === 'belum' ? '<button class="tombol" id="ulang">Coba lagi</button>' : '') + '</div></section>';
+    if (jenis === 'belum') document.getElementById('ulang').onclick = muat;
+  }
+
+  function sah(r) {
+    var o = r.owner, ini = esc(String(o.nama || '?').charAt(0).toUpperCase()), jam = String(r.dicek).slice(11, 16);
+    document.title = 'Terverifikasi: ' + o.nama + ', owner ' + r.toko.nama;
+    isi.innerHTML = '<section class="kotak">' + hasil('sah', 'Terverifikasi', 'Owner resmi ' + r.toko.nama) +
+      '<div class="isi"><div class="orang"><div class="foto">' + (o.fotoUrl
+        ? '<img src="' + esc(o.fotoUrl) + '" referrerpolicy="no-referrer" alt="Foto ' + esc(o.nama) + '" data-ini="' + ini + '" onerror="this.parentNode.textContent=this.getAttribute(\'data-ini\')">' : ini) + '</div>' +
+      '<div class="nama">' + esc(o.nama) + '</div><div class="pita">OWNER</div></div>' +
+      '<dl>' + baris('Nomor kartu', esc(o.nomor)) + baris('Status', 'Aktif') + baris('Owner sejak', esc(F.tgl(o.sejak))) +
+        baris('No. HP', o.noHp ? '<a href="' + esc(wa(o.noHp)) + '" rel="noopener">' + esc(o.noHp) + '</a>' : '') +
+        baris('Email', o.email ? '<a href="mailto:' + esc(o.email) + '">' + esc(o.email) + '</a>' : '') +
+        baris('Dicek pada', esc(F.tgl(r.dicek)) + ', ' + esc(jam) + ' WITA') + '</dl>' +
+      '<p class="cocok">' + (o.fotoUrl ? 'Cocokkan foto ini dengan orang yang menunjukkan kartu. Bila berbeda, kartu dipakai orang lain.' : 'Kartu ini belum memiliki foto. Minta bukti identitas lain bila ragu.') + '</p></div></section>' +
+      '<footer><b>' + esc(r.toko.nama) + '</b><br>' + esc(r.toko.alamat) + (r.toko.telepon ? '<br>' + esc(r.toko.telepon) : '') + '</footer>';
+  }
+
+  function muat() {
+    var kode = location.hash.slice(1), giliran = ++urut;
+    isi.innerHTML = '<div class="kotak rangka"></div>';
+    if (!kode) { gagal('tolak', 'Kartu tidak lengkap', 'Kode QR tidak terbaca utuh', 'Scan ulang kode QR di kartu owner.'); return; }
+    fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn: 'getOwner', args: [kode] }), credentials: 'omit', cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (r) {
+        if (giliran !== urut) return;
+        if (!r.ok) throw new Error('server');
+        if (r.data.success) sah(r.data);
+        else gagal('tolak', 'Kartu tidak berlaku', 'Bukan bukti owner yang sah', 'Kartu ini tidak dikenali, sudah diganti, atau pemegangnya bukan lagi owner. Jangan jadikan kartu ini sebagai bukti.');
+      })
+      .catch(function (e) {
+        if (giliran !== urut) return;
+        console.error(e);
+        gagal('belum', 'Belum bisa dicek', 'Keaslian kartu belum dipastikan', 'Periksa koneksi internet Anda, lalu coba lagi.');
+      });
+  }
+  window.addEventListener('hashchange', muat);
+  muat();
+})();
+</script>
+</body>
+</html>

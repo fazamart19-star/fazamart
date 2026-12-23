@@ -42,7 +42,7 @@ function _hargaBerlaku(b, tgl) {
   return promo;
 }
 
-/** Ubah harga jual & harga promo (Admin dan User). data = { hargaJual, hargaPromo, promoMulai, promoSelesai } */
+/** Ubah harga jual & harga promo (Admin dan Owner). data = { hargaJual, hargaPromo, promoMulai, promoSelesai } */
 function updateHargaBarang(token, kodeBarang, data) {
   const auth = checkAuth(token);
   if (!auth.ok) return { success: false, message: auth.error };
@@ -438,7 +438,7 @@ function jawabPesanan(kode, jawaban, total) {
   });
 }
 
-// ====== ADMIN & USER ======
+// ====== ADMIN & OWNER ======
 
 /** Semua pesanan berjalan + 200 pesanan terakhir yang sudah selesai / batal. */
 function getOrders(token) {

@@ -442,7 +442,7 @@ function _simpanGambar(folder, nama, base64Data, mimeType) {
   return file.getId();
 }
 
-/** Foto member. User boleh mengisi foto yang masih kosong; mengganti foto hanya Admin. */
+/** Foto member. Owner boleh mengisi foto yang masih kosong; mengganti foto hanya Admin. */
 function uploadFotoKontak(token, idKontak, base64Data, mimeType) {
   const auth = checkAuth(token);
   if (!auth.ok) return { success: false, message: auth.error };
@@ -482,7 +482,7 @@ function hapusFotoKontak(token, idKontak) {
   });
 }
 
-// ====== PROMO, HADIAH, PENGATURAN (Admin & User) ======
+// ====== PROMO, HADIAH, PENGATURAN (Admin & Owner) ======
 
 function getPoinInfo(token) {
   const auth = checkAuth(token);

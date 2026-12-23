@@ -41,6 +41,14 @@ function _apiFns() {
     deleteUser:            { fn: deleteUser, auth: 'Admin' },
     resetUserPassword:     { fn: resetUserPassword, auth: 'Admin' },
     toggleUserStatus:      { fn: toggleUserStatus, auth: 'Admin' },
+    updateUser:            { fn: updateUser, auth: 'Admin' },
+    uploadFotoUser:        { fn: uploadFotoUser, auth: 'Admin' },
+    hapusFotoUser:         { fn: hapusFotoUser, auth: 'Admin' },
+
+    // Kartu identitas owner (Owner.gs). getOwner = halaman verifikasi QR, tanpa login.
+    getOwner:              { fn: getOwner, auth: 'public' },
+    buatKartuOwner:        { fn: buatKartuOwner, auth: 'user' },
+    resetKodeOwner:        { fn: resetKodeOwner, auth: 'Admin' },
 
     // Barang
     getBarang:             { fn: getBarang, auth: 'user' },

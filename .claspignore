@@ -3,6 +3,7 @@
 !Kontak.gs
 !Member.gs
 !Orders.gs
+!Owner.gs
 !Insight.gs
 !Setup.gs
 !Api.gs
@@ -13,6 +14,7 @@
 !KartuMember.html
 !MemberUi.html
 !OrdersUi.html
+!OwnerUi.html
 !Stylesheet.html
 !LoginAssets.html
 !appsscript.json

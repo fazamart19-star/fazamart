@@ -377,12 +377,14 @@ function login(username, password) {
       return { success: false, message: 'Username atau password salah' };
     }
     _bersihkanToken();  // buang token kedaluwarsa
+    if (users.some(u => u.Role === 'User')) _migrasiRoleOwner();
+    const role = _namaRole(user.Role);
     const token = generateToken(user.Username);
     // Simpan token di properties (sederhana, expired 24 jam)
     const userProps = PropertiesService.getScriptProperties();
     const tokenData = JSON.stringify({
       username: user.Username,
-      role: user.Role,
+      role: role,
       namaLengkap: user.NamaLengkap,
       expiresAt: new Date().getTime() + 24 * 60 * 60 * 1000
     });
@@ -392,7 +394,7 @@ function login(username, password) {
       success: true,
       token: token,
       username: user.Username,
-      role: user.Role,
+      role: role,
       namaLengkap: user.NamaLengkap,
       fotoUrl: gambarUrl_(user.Foto)
     };
@@ -421,6 +423,7 @@ function _verifyTokenRaw(token) {
       userProps.deleteProperty('token_' + token);
       return null;
     }
+    obj.role = _namaRole(obj.role);  // sesi dari sebelum role 'User' diganti 'Owner'
     return obj;
   } catch (err) {
     return null;
@@ -480,10 +483,11 @@ function getUsers(token) {
     Username: u.Username,
     NamaLengkap: u.NamaLengkap,
     Email: u.Email,
-    Role: u.Role,
+    Role: _namaRole(u.Role),
     Status: u.Status,
     DibuatPada: formatDateTime(u.DibuatPada),
-    FotoUrl: gambarUrl_(u.Foto)
+    FotoUrl: gambarUrl_(u.Foto),
+    NoHP: String(u.NoHP || ''), Sejak: _sejakUser(u), NomorOwner: String(u.NomorOwner || ''), TampilPublik: _tampilPublik(u.TampilPublik)
   }));
   return { success: true, data: users };
 }
@@ -492,16 +496,19 @@ function addUser(token, userData) {
   const auth = checkAuth(token, 'Admin');
   if (!auth.ok) return { success: false, message: auth.error };
 
-  const { username, password, namaLengkap, email, role } = userData;
+  const { username, password, namaLengkap } = userData;
+  const role = userData.role === 'User' ? 'Owner' : userData.role;
   if (!username || !password || !namaLengkap || !role) {
     return { success: false, message: 'Field wajib tidak boleh kosong' };
   }
   if (password.length < 6) {
     return { success: false, message: 'Password minimal 6 karakter' };
   }
-  if (!['Admin', 'User'].includes(role)) {
+  if (!['Admin', 'Owner'].includes(role)) {
     return { success: false, message: 'Role tidak valid' };
   }
+  const isi = _identitasUser(userData);
+  if (isi.error) return { success: false, message: isi.error };
 
   const users = getAllData(SHEETS.USERS);
   if (users.some(u => String(u.Username).toLowerCase() === username.toLowerCase())) {
@@ -509,16 +516,11 @@ function addUser(token, userData) {
   }
 
   const sheet = getSheet(SHEETS.USERS);
-  sheet.appendRow([
-    username,
-    hashPassword(password),
-    namaLengkap,
-    email || '',
-    role,
-    'Aktif',
-    new Date(),
-    ''
-  ]);
+  _pastikanKolom(sheet, USER_KOLOM_OWNER);
+  const baris = Object.assign({
+    Username: username, PasswordHash: hashPassword(password), Role: role, Status: 'Aktif', DibuatPada: new Date()
+  }, isi.kolom);
+  sheet.appendRow(sheet.getDataRange().getValues()[0].map(h => baris[h] === undefined ? '' : baris[h]));
   logActivity(auth.user.username, 'ADD_USER', 'Tambah user: ' + username);
   return { success: true, message: 'User berhasil ditambahkan' };
 }
@@ -827,7 +829,7 @@ function findUserRow_(username) {
   const fIdx = headers.indexOf('Foto');
   for (let i = 1; i < values.length; i++) {
     if (String(values[i][uIdx]).toLowerCase() === String(username).toLowerCase()) {
-      return { sheet: sheet, row: i + 1, fIdx: fIdx, foto: fIdx >= 0 ? values[i][fIdx] : '' };
+      return { sheet: sheet, row: i + 1, fIdx: fIdx, foto: fIdx >= 0 ? values[i][fIdx] : '', nama: String(values[i][headers.indexOf('NamaLengkap')] || '') };
     }
   }
   return { sheet: sheet, row: -1, fIdx: fIdx, foto: '' };
@@ -844,34 +846,14 @@ function getMyFoto(token) {
 function uploadFotoProfil(token, base64Data, mimeType) {
   const auth = checkAuth(token);
   if (!auth.ok) return { success: false, message: auth.error };
-  const invalid = validateImageUpload_(base64Data, mimeType);
-  if (invalid) return { success: false, message: invalid };
-
-  const u = findUserRow_(auth.user.username);
-  if (u.fIdx < 0) return { success: false, message: 'Kolom Foto belum ada. Jalankan initialSetup() terlebih dahulu.' };
-  if (u.row < 0) return { success: false, message: 'User tidak ditemukan' };
-
-  const blob = Utilities.newBlob(Utilities.base64Decode(base64Data), mimeType, auth.user.username + imageExt_(mimeType));
-  const file = getOrCreateFolder_(USER_FOLDER_NAME).createFile(blob);
-  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-
-  u.sheet.getRange(u.row, u.fIdx + 1).setValue(file.getId());
-  if (u.foto) trashGambarFile_(u.foto);
-
-  logActivity(auth.user.username, 'UPLOAD_FOTO_PROFIL', '');
-  return { success: true, message: 'Foto profil tersimpan', fotoUrl: gambarUrl_(file.getId()) };
+  if (!base64Data) return { success: false, message: 'Foto kosong' };
+  return _simpanFotoUser(auth.user.username, auth.user.username, base64Data, mimeType);
 }
 
 function hapusFotoProfil(token) {
   const auth = checkAuth(token);
   if (!auth.ok) return { success: false, message: auth.error };
-  const u = findUserRow_(auth.user.username);
-  if (u.fIdx < 0) return { success: false, message: 'Kolom Foto belum ada' };
-  if (u.row < 0) return { success: false, message: 'User tidak ditemukan' };
-  if (u.foto) trashGambarFile_(u.foto);
-  u.sheet.getRange(u.row, u.fIdx + 1).setValue('');
-  logActivity(auth.user.username, 'HAPUS_FOTO_PROFIL', '');
-  return { success: true, message: 'Foto profil dihapus' };
+  return _simpanFotoUser(auth.user.username, auth.user.username, '');
 }
 
 /** Jalankan SEKALI dari editor Apps Script untuk menyetujui izin Drive. */
@@ -2476,6 +2458,7 @@ function getBootstrap(token, period) {
       success: true,
       settings: getSettings(),
       fotoUrl: gambarUrl_(u.foto),
+      user: { namaLengkap: u.nama || '', role: auth.user.role },  // identitas bisa diubah Admin kapan saja
       dashboard: _getDashboard(token, period || 'today')
     };
   });

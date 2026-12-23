@@ -1,0 +1,219 @@
+<script>
+// ===== IDENTITAS USER & KARTU OWNER =====
+// Server: Owner.gs. Halaman yang terbuka saat QR discan: pages/owner.html
+const OWNER_URL = 'https://fazamart19-star.github.io/fazamart/owner.html#';
+let _users = [];       // daftar terakhir dari getUsers
+let _ko = null;        // jendela kartu yang terbuka: { kartu, gambar, sendiri }
+
+// ----- Tambah & edit user (satu form) -----
+function showUserForm(username) {
+  const u = username ? _users.find(x => x.Username === username) : null;
+  const sendiri = !!u && u.Username.toLowerCase() === state.user.username.toLowerCase();
+  const role = u ? u.Role : 'Owner', tampil = (u && u.TampilPublik) || [];
+  const centang = (id, k, l) => `<label class="kt-buka"><input type="checkbox" id="${id}" ${tampil.indexOf(k) !== -1 ? 'checked' : ''}> <span>${l}</span></label>`;
+  openModal(u ? 'Edit Identitas: ' + u.Username : 'Tambah User Baru', `
+    <div class="form-grid">
+      <div class="field full"><label>Foto</label><div class="foto-row"><div class="foto-preview" id="fotoPreview"></div><div class="foto-actions">
+        <input type="file" id="u_foto" accept="image/*" hidden onchange="pilihGambar(this, 600)">
+        <button type="button" class="btn-secondary btn-sm" onclick="$('u_foto').click()">Pilih foto</button>
+        <button type="button" class="btn-secondary btn-sm" id="fotoRemoveBtn" onclick="removeFoto()">Hapus foto</button></div></div></div>
+      ${u ? '' : `<div class="field"><label for="u_username">Username *</label><input type="text" id="u_username" autocomplete="off"></div>
+      <div class="field"><label for="u_password">Password *</label><input type="password" id="u_password" placeholder="Min 6 karakter" autocomplete="new-password"></div>`}
+      <div class="field"><label for="u_nama">Nama Lengkap *</label><input type="text" id="u_nama" maxlength="60" value="${escapeHtml(u ? u.NamaLengkap : '')}"></div>
+      <div class="field"><label for="u_role">Role *</label><select id="u_role" onchange="userRoleBerubah()" ${sendiri ? 'disabled' : ''}>
+        ${['Owner', 'Admin'].map(r => `<option ${r === role ? 'selected' : ''}>${r}</option>`).join('')}</select>${sendiri ? '<small class="text-muted">Role akun sendiri tidak bisa diubah.</small>' : ''}</div>
+      <div class="field"><label for="u_email">Email</label><input type="email" id="u_email" value="${escapeHtml((u && u.Email) || '')}"></div>
+      <div class="field"><label for="u_hp">No. HP</label><input type="tel" id="u_hp" value="${escapeHtml((u && u.NoHP) || '')}"></div>
+      <div class="field" data-owner><label for="u_sejak">Owner sejak</label><input type="date" id="u_sejak" value="${escapeHtml((u && u.Sejak) || todayStr())}"></div>
+      <div class="field full" data-owner><label>Tampilkan di halaman scan QR</label>
+        <div class="ow-tampil">${centang('u_t_hp', 'hp', 'No. HP')}${centang('u_t_email', 'email', 'Email')}</div>
+        <small class="text-muted">Halaman itu bisa dibuka siapa pun yang memegang kartunya. Foto, nama, nomor kartu, dan tanggal selalu tampil.</small></div>
+    </div>
+    <div class="modal-footer" style="margin:20px -24px -24px;">
+      <button class="btn-secondary" onclick="closeModal()">Batal</button>
+      <button class="btn-primary" onclick='saveUser(${u ? jsArg(u.Username) : 'null'})'>Simpan</button>
+    </div>`);
+  _foto = { existingUrl: (u && u.FotoUrl) || '', pending: null, remove: false };
+  refreshFotoPreview();
+  userRoleBerubah();
+}
+
+function userRoleBerubah() {
+  const owner = $('u_role').value === 'Owner';
+  document.querySelectorAll('#modalBody [data-owner]').forEach(e => { e.hidden = !owner; });
+}
+
+async function saveUser(username) {
+  const data = {
+    namaLengkap: $('u_nama').value.trim(), email: $('u_email').value.trim(), noHp: $('u_hp').value.trim(),
+    sejak: $('u_sejak').value, role: $('u_role').value,
+    tampil: [$('u_t_hp').checked && 'hp', $('u_t_email').checked && 'email'].filter(Boolean)
+  };
+  if (!username) {
+    data.username = $('u_username').value.trim();
+    data.password = $('u_password').value;
+    if (!data.username || !data.password) { showToast('Lengkapi field wajib', 'warning'); return; }
+    if (data.password.length < 6) { showToast('Password minimal 6 karakter', 'warning'); return; }
+  }
+  if (!data.namaLengkap) { showToast('Nama lengkap wajib diisi', 'warning'); return; }
+  const foto = _foto, id = username || data.username;
+  const res = await (username ? api('updateUser', username, data) : api('addUser', data));
+  if (!res || !res.success) { showToast(res ? res.message : 'Error', 'danger'); return; }
+  // Foto diproses setelah identitas tersimpan; gagal foto tidak membatalkan identitas
+  let f = null;
+  try {
+    if (foto.pending) f = await api('uploadFotoUser', id, foto.pending.split(',')[1], 'image/jpeg');
+    else if (foto.remove && foto.existingUrl) f = await api('hapusFotoUser', id);
+  } catch (e) { f = { success: false, message: apiErrorMessage(e, 'Foto gagal diunggah') }; }
+  if (id.toLowerCase() === state.user.username.toLowerCase()) {
+    setMyIdentitas({ namaLengkap: data.namaLengkap });
+    if (f && f.success) setMyFotoUrl(f.fotoUrl);
+  }
+  if (f && !f.success) showToast('Identitas tersimpan, tapi foto gagal: ' + f.message, 'warning');
+  else showToast(res.message, 'success');
+  closeModal();
+  softReload(loadUsers);
+}
+
+// ----- Kartu owner -----
+/** Kartu satu owner; tanpa username = kartu akun yang sedang login. */
+async function showKartuOwner(username) {
+  const res = await api('buatKartuOwner', username ? [username] : []);
+  if (!res || !res.success) { showToast(res ? res.message : 'Error', 'danger'); return; }
+  const k = res.kartu[0], admin = state.user.role === 'Admin';
+  let cv;
+  try { cv = await _kartuOwnerCanvas(k); } catch (e) { showToast(apiErrorMessage(e, 'Kartu gagal dibuat'), 'danger'); return; }
+  _ko = { kartu: k, gambar: cv.toDataURL('image/png') };
+  openModal('Kartu Owner', `<div class="ow-kartu">
+    <img src="${_ko.gambar}" alt="Kartu owner ${escapeHtml(k.nama)}, nomor ${escapeHtml(k.nomor)}">
+    <div>
+      <h4 class="mb-judul">${escapeHtml(k.nama)}</h4>
+      <p class="text-sm text-muted">Siapa pun yang memindai QR di kartu ini akan melihat konfirmasi bahwa ${admin ? escapeHtml(k.nama) : 'Anda'} adalah owner resmi${k.foto ? ', lengkap dengan foto' : ''}.</p>
+      ${k.foto ? '' : `<div class="mb-ingat">Foto belum ada. ${admin ? 'Tambahkan lewat tombol Edit' : 'Tambahkan di Profil Saya'}, supaya orang bisa mencocokkan wajahnya.</div>`}
+      <div class="mb-aksi">
+        <button class="btn-primary btn-sm" onclick="unduhKartuOwner()">Unduh gambar</button>
+        <button class="btn-secondary btn-sm" onclick="cetakKartuOwner()">Cetak</button>
+        <a class="btn-secondary btn-sm" href="${OWNER_URL + k.kode}" target="_blank" rel="noopener">Lihat halaman scan</a>
+        ${admin ? `<button class="btn-secondary btn-sm" onclick="kirimKartuOwner()">Kirim WA</button>
+        <button class="btn-secondary btn-sm" onclick="gantiQrOwner()">Ganti QR</button>` : ''}
+      </div>
+    </div></div>`);
+}
+
+function unduhKartuOwner() {
+  const a = document.createElement('a');
+  a.href = _ko.gambar;
+  a.download = 'Kartu-Owner-' + _ko.kartu.nomor + '-' + _ko.kartu.nama.replace(/[^\w]+/g, '-') + '.png';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+function kirimKartuOwner() {
+  const k = _ko.kartu;
+  _waKirim(k.noHp, 'Halo ' + k.nama + ', ini kartu owner ' + (state.settings.namaToko || 'Faza Mart') + ' Anda (' + k.nomor + ').\n\nHalaman verifikasi:\n' + OWNER_URL + k.kode);
+}
+
+async function gantiQrOwner() {
+  if (!confirm('Ganti QR kartu ' + _ko.kartu.nama + '? Kartu yang sudah dicetak tidak berlaku lagi.')) return;
+  const u = _ko.kartu.username, res = await api('resetKodeOwner', u);
+  showToast(res ? res.message : 'Error', res && res.success ? 'success' : 'danger');
+  if (res && res.success) showKartuOwner(u);
+}
+
+function _cetakGambarKartu(win, judul, gambar) {
+  win.document.write(`<!doctype html><html lang="id"><head><meta charset="utf-8"><title>${escapeHtml(judul)}</title>
+    <style>@page{size:A4;margin:12mm}body{margin:0;-webkit-print-color-adjust:exact;print-color-adjust:exact;display:flex;flex-wrap:wrap;gap:6mm}img{width:54mm;height:85.6mm;border-radius:3mm;display:block;break-inside:avoid}</style></head>
+    <body>${gambar.map(g => `<img src="${g}" alt="">`).join('')}</body></html>`);
+  win.document.close();
+  setTimeout(() => { win.focus(); win.print(); }, 500);
+}
+
+function cetakKartuOwner() {
+  const win = window.open('', '_blank');
+  if (!win) { showToast('Izinkan pop-up untuk mencetak', 'warning'); return; }
+  _cetakGambarKartu(win, 'Kartu ' + _ko.kartu.nama, [_ko.gambar]);
+}
+
+async function cetakSemuaKartuOwner() {
+  const aktif = _users.filter(u => u.Role === 'Owner' && u.Status === 'Aktif').map(u => u.Username);
+  if (!aktif.length) { showToast('Belum ada owner yang aktif', 'warning'); return; }
+  const win = window.open('', '_blank');  // dibuka sebelum await agar tidak diblokir pop-up
+  if (!win) { showToast('Izinkan pop-up untuk mencetak', 'warning'); return; }
+  try {
+    const res = await api('buatKartuOwner', aktif);
+    if (!res || !res.success) throw new Error(res ? res.message : 'Kartu gagal dibuat');
+    const gambar = [];
+    for (const k of res.kartu) gambar.push((await _kartuOwnerCanvas(k)).toDataURL('image/png'));
+    _cetakGambarKartu(win, 'Kartu Owner', gambar);
+  } catch (e) { win.close(); showToast(apiErrorMessage(e, 'Kartu gagal dibuat'), 'danger'); }
+}
+
+// Satu gambar untuk pratinjau, unduh, dan cetak: 638 × 1011 px = 54 × 85,6 mm pada 300 dpi
+async function _kartuOwnerCanvas(k) {
+  const W = 638, H = 1011, L = 48;
+  const [ikon, tulisan, foto] = await Promise.all([_rkMuatGambar(fmMember.logoIkon), _rkMuatGambar(fmMember.logoTulisan), _rkMuatGambar(k.foto)]);
+  if (document.fonts && document.fonts.load) await Promise.all([600, 700, 800].map(b => document.fonts.load(b + " 30px 'Plus Jakarta Sans'"))).catch(() => {});
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const x = cv.getContext('2d');
+  const font = (px, tebal) => { x.font = (tebal || 800) + ' ' + px + "px 'Plus Jakarta Sans', sans-serif"; };
+  const jarak = px => { if ('letterSpacing' in x) x.letterSpacing = px + 'px'; };
+  const bulat = (cx, cy, r) => { x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); };
+  const kotak = (l, t, w, h, r) => { x.beginPath(); x.moveTo(l + r, t); x.arcTo(l + w, t, l + w, t + h, r); x.arcTo(l + w, t + h, l, t + h, r); x.arcTo(l, t + h, l, t, r); x.arcTo(l, t, l + w, t, r); x.closePath(); };
+  const oranye = (x0, y0, x1, y1) => { const g = x.createLinearGradient(x0, y0, x1, y1); g.addColorStop(0, '#f26522'); g.addColorStop(1, '#ff8a4c'); return g; };
+
+  const latar = x.createLinearGradient(0, 0, W * .6, H);
+  latar.addColorStop(0, '#16264d'); latar.addColorStop(.58, '#0f1b33'); latar.addColorStop(1, '#0a1326');
+  x.fillStyle = latar; x.fillRect(0, 0, W, H);
+  bulat(700, -40, 236); x.fillStyle = oranye(470, 0, W, 190); x.fill();
+  bulat(700, -40, 270); x.strokeStyle = 'rgba(255,255,255,.26)'; x.lineWidth = 3; x.stroke();
+
+  // Logo dan judul, susunannya sama dengan kartu member
+  const tIkon = 92, lIkon = tIkon * ikon.width / ikon.height, kiri = L + lIkon + 16, lTul = 246, tTul = lTul * tulisan.height / tulisan.width;
+  x.textBaseline = 'alphabetic';
+  x.drawImage(ikon, L, 46, lIkon, tIkon);
+  x.drawImage(tulisan, kiri, 62, lTul, tTul);
+  x.fillStyle = '#fff'; font(20, 700); jarak(0);
+  jarak((lTul - x.measureText('KARTU OWNER').width) / 10);
+  x.fillText('KARTU OWNER', kiri, 62 + tTul + 27); jarak(0);
+
+  // Foto
+  const fw = 268, fh = 300, fx = (W - fw) / 2, fy = 186;
+  kotak(fx - 8, fy - 8, fw + 16, fh + 16, 38); x.fillStyle = oranye(fx, fy + fh, fx + fw, fy); x.fill();
+  x.save(); kotak(fx, fy, fw, fh, 31); x.fillStyle = '#24365f'; x.fill(); x.clip();
+  if (foto) { const s = Math.max(fw / foto.width, fh / foto.height); x.drawImage(foto, fx + (fw - foto.width * s) / 2, fy + (fh - foto.height * s) / 2, foto.width * s, foto.height * s); }
+  x.restore();
+  x.textAlign = 'center';
+  if (!foto) { x.fillStyle = '#fff'; font(130); x.fillText(k.nama.charAt(0).toUpperCase(), W / 2, fy + fh / 2 + 46); }
+
+  // Nama maksimal 2 baris; huruf mengecil sampai muat
+  let px = 46, baris;
+  for (; px >= 26; px -= 4) {
+    font(px);
+    baris = [''];
+    k.nama.split(' ').forEach(s => { const n = (baris[baris.length - 1] + ' ' + s).trim(); if (baris[baris.length - 1] && x.measureText(n).width > W - 2 * L) baris.push(s); else baris[baris.length - 1] = n; });
+    if (baris.length <= (px > 38 ? 1 : 2) && baris.every(b => x.measureText(b).width <= W - 2 * L)) break;
+  }
+  baris = baris.slice(0, 2);
+  x.fillStyle = '#fff';
+  baris.forEach((b, i) => x.fillText(b, W / 2, 568 + (i - (baris.length - 1) / 2) * px * 1.14, W - 2 * L));
+  const py = baris.length > 1 ? 620 : 608;
+  kotak(W / 2 - 96, py, 192, 48, 24); x.fillStyle = oranye(W / 2 - 96, py, W / 2 + 96, py); x.fill();
+  x.fillStyle = '#fff'; font(25); jarak(6); x.fillText('OWNER', W / 2 + 3, py + 33); jarak(0);
+
+  // Keterangan di kiri, QR di kanan
+  const qr = qrMatriks(OWNER_URL + k.kode), m = Math.floor(262 / (qr.length + 8)), lebar = m * (qr.length + 8);  // tepi putih 4 modul
+  const kx = W - L - lebar, ky = H - 52 - lebar;
+  kotak(kx, ky, lebar, lebar, 20); x.fillStyle = '#fff'; x.fill();
+  x.fillStyle = '#0f1b33';
+  qr.forEach((b, r) => b.forEach((on, c) => { if (on) x.fillRect(kx + (c + 4) * m, ky + (r + 4) * m, m, m); }));
+  x.textAlign = 'left';
+  const ket = (label, isi, y, besar) => { x.fillStyle = '#a9b6d3'; font(18, 600); x.fillText(label, L, y); x.fillStyle = '#fff'; font(besar); x.fillText(isi, L, y + besar + 5, kx - L - 20); };
+  ket('Nomor kartu', k.nomor, ky + 20, 36);
+  if (k.sejak) ket('Owner sejak', fmMember.tgl(k.sejak), ky + 98, 28);
+  x.fillStyle = '#ffb48c'; font(20, 700);
+  x.fillText('Scan QR untuk', L, ky + lebar - 34); x.fillText('memastikan keaslian', L, ky + lebar - 8);
+  return cv;
+}
+</script>

@@ -20,7 +20,7 @@ function initialSetup() {
     Users: [
       'Username', 'PasswordHash', 'NamaLengkap', 'Email',
       'Role', 'Status', 'DibuatPada', 'Foto'
-    ],
+    ].concat(USER_KOLOM_OWNER),
     Barang: [
       'KodeBarang', 'NamaBarang', 'Kategori', 'Satuan',
       'HargaJual', 'StokMinimum', 'Status', 'DibuatPada', 'Gambar'
@@ -128,6 +128,7 @@ function initialSetup() {
       }
     }
   });
+  _migrasiRoleOwner();  // role lama 'User' → 'Owner'
   Logger.log('Step 1: Schema sync selesai');
 
   // BACKFILL: Set StatusRecord='Aktif' untuk row Pembelian/Penjualan lama yang kosong

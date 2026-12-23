@@ -15,6 +15,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | [Kontak.gs](Kontak.gs) | Pelanggan & pemasok: sheet `Kontak`, rekap per nama, ganti nama / gabung / impor |
 | [Member.gs](Member.gs) | Membership: poin (promo, saldo, pakai, hangus), hadiah, tukar hadiah, kartu QR; `getMember(kode)` = isi halaman QR (publik) |
 | [Orders.gs](Orders.gs) | Toko online & pesanan: `getToko`, `buatPesanan`, `getPesanan`, `jawabPesanan` (publik), `getOrders`, `simpanOrder`, `ubahStatusOrder`, `updateHargaBarang` |
+| [Owner.gs](Owner.gs) | Identitas akun (Admin mengedit semua akun) & kartu identitas owner; `getOwner(kode)` = verifikasi QR (publik) |
 | [Api.gs](Api.gs) | Web App entry points: `doPost` (JSON API for GitHub Pages, whitelist `_apiFns()`) and `doGet` (`?health=1` JSON, otherwise the HtmlService app) |
 | [ApiClient.html](ApiClient.html) | Client bridge `serverApi.call(fn, ...args)`: `fetch` to `/exec` when `window.FM_CONFIG.apiUrl` is set (Pages), else `google.script.run` (old link) |
 | [Setup.gs](Setup.gs) | One-time setup: creates sheet tabs, headers, default admin, and default settings; also handles schema migrations |
@@ -22,11 +23,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | [JavaScript.html](JavaScript.html) | All frontend JS: state, API calls via `callApi` → `serverApi`, SPA routing, all page rendering functions |
 | [MemberUi.html](MemberUi.html) | Frontend member: kartu, cari member, tukar hadiah, halaman Member & Poin, kotak poin di form Penjualan (dimuat setelah JavaScript.html) |
 | [OrdersUi.html](OrdersUi.html) | Menu Orders: Pesanan, Katalog & Harga, Kartu Toko (canvas ber-QR), pengecekan pesanan baru tiap menit (dimuat setelah MemberUi.html) |
+| [OwnerUi.html](OwnerUi.html) | Form tambah/edit user dan kartu owner (canvas ber-QR), dimuat setelah OrdersUi.html |
 | [KartuMember.html](KartuMember.html), [QrCode.html](QrCode.html) | Tampilan kartu member & pembuat QR tanpa pustaka; dipakai aplikasi dan `pages/member.html` |
 | [Stylesheet.html](Stylesheet.html) | All CSS (custom variables, dark theme, components) |
 | [LoginAssets.html](LoginAssets.html) | Login hero photo + logo as inline base64 CSS |
 | [tools/build-pages.js](tools/build-pages.js) | Builds `_site/` for GitHub Pages: expands includes, injects `FM_CONFIG` from `pages.config.json`, inserts `pages/head.html`, copies `assets/` + `pages/`, syntax-checks inline scripts |
-| `pages/` | `member.html` (halaman yang terbuka saat QR discan, tanpa login; boleh `include` dan `__API_URL__`), `toko.html` (toko online, tanpa login), `head.html` (PWA tags), `manifest.webmanifest`, `sw.js` (Pages only) |
+| `pages/` | `member.html` (halaman yang terbuka saat QR discan, tanpa login; boleh `include` dan `__API_URL__`), `toko.html` (toko online, tanpa login), `owner.html` (verifikasi QR kartu owner, tanpa login), `head.html` (PWA tags), `manifest.webmanifest`, `sw.js` (Pages only) |
 | `assets/icons/` | PWA icons + favicon |
 | [.github/workflows/pages.yml](.github/workflows/pages.yml) | Build + deploy Pages on push to `main` (two separate jobs) |
 
@@ -110,11 +112,16 @@ All functions exposed to the frontend are plain GAS global functions, called wit
 - `getToko`, `buatPesanan`, `getPesanan`, `jawabPesanan` are public. Never return HPP, purchase price, profit, supplier, phone or address from them. `buatPesanan` recomputes price and stock on the server and answers `{berubah: true}` when they differ from what the buyer saw; it is idempotent (`clientId('OR')` + `ulang`).
 - `getToko` is cached 60 s; anything that changes price, item, shop identity or orders must call `_buangToko()` (`_buangKonfigPoin()` already does).
 - `Versi` guards against two people editing the same order (`{bentrok: true}`). Buyer approval does not raise it; changing items/fees clears the approval.
-- The price in force is `_hargaBerlaku` (server) / `hargaBerlaku` (JavaScript.html): `HargaPromo` within `PromoMulai`–`PromoSelesai`, else `HargaJual`. Change both. `updateHargaBarang` is open to Admin and User; other item data stays Admin only.
+- The price in force is `_hargaBerlaku` (server) / `hargaBerlaku` (JavaScript.html): `HargaPromo` within `PromoMulai`–`PromoSelesai`, else `HargaJual`. Change both. `updateHargaBarang` is open to Admin and Owner; other item data stays Admin only.
 - Shop identity lives in Settings `kartuToko` (JSON); `buka !== true` means online ordering is closed.
 - The order confirmation reuses the rekap tools: `showRekapOrder` → `bukaRekap` with `jenis: 'Pesanan'`.
 
-**Roles**: `'Admin'` and `'User'`. Admin-only operations (add/edit/delete barang, user management, settings) call `checkAuth(token, 'Admin')`.
+**Kartu owner** (`Owner.gs`, `OwnerUi.html`, `pages/owner.html`): `Users.KodeOwner` is the QR code, `NomorOwner` (`OWN-001`) is assigned the first time a card is made (`buatKartuOwner`).
+- `getOwner` is public and says valid only if the account is an active Owner and the code is the current one; every other case gets the same refusal without a name. It returns phone/email only when ticked per account (`TampilPublik`). Never add username, address or financial data. The page must never show "Terverifikasi" on a network error.
+- The card is drawn once on a canvas (`_kartuOwnerCanvas`) for preview, download and print. An Owner can only open their own card; everything else is Admin only.
+- `updateUser` revokes the account's sessions when its role changes (the role is stored in the token). An Admin cannot change their own role, so one Admin always remains.
+
+**Roles**: `'Admin'` and `'Owner'`. `'Owner'` was called `'User'`: `_namaRole` maps the old value (also in old sessions) and `_migrasiRoleOwner` rewrites the sheet at login. Owner has the same rights the old User had. In `_apiFns()`, `auth: 'user'` means "any logged-in account", not a role. Admin-only operations (add/edit/delete barang, user management, settings) call `checkAuth(token, 'Admin')`.
 
 ### Frontend (JavaScript.html)
 
@@ -134,7 +141,7 @@ Single-page application. Page state is a global `state` object; navigation calls
 
 Defined in `Setup.gs → initialSetup()`. Key sheets:
 
-- **Users**: Username, PasswordHash (SHA-256 + salt), NamaLengkap, Email, Role, Status
+- **Users**: Username, PasswordHash (SHA-256 + salt), NamaLengkap, Email, Role, Status, DibuatPada, Foto, NoHP, Sejak, NomorOwner, KodeOwner, TampilPublik
 - **Barang**: KodeBarang (PK), NamaBarang, Kategori, Satuan, HargaJual, StokMinimum, Status
 - **Pembelian / Penjualan**: transaction headers with soft-delete columns (StatusRecord, DiubahOleh, DiubahPada, DihapusOleh, DihapusPada)
 - **InventoryLot**: IDLot, KodeBarang, QtyAwal, SisaQty, HargaBeli, IDPembelian, Status

@@ -8,6 +8,7 @@ let state = {
   settings: {},
   hideNominal: (function () { try { return localStorage.getItem('fm_hide_nominal') === '1'; } catch (e) { return false; } })()
 };
+if (state.user && state.user.role === 'User') state.user.role = 'Owner';  // sesi dari sebelum role berganti nama
 
 // ===== UTILS =====
 function $(id) { return document.getElementById(id); }
@@ -945,6 +946,14 @@ function renderUserAvatar() {
   if (del) del.style.display = u.fotoUrl ? '' : 'none';
 }
 
+function setMyIdentitas(isi) {
+  Object.assign(state.user, isi);
+  localStorage.setItem('fm_user', JSON.stringify(state.user));
+  $('userName').textContent = state.user.namaLengkap || state.user.username;
+  $('userRole').textContent = state.user.role;
+  renderUserAvatar();
+}
+
 function setMyFotoUrl(url) {
   state.user.fotoUrl = url || '';
   localStorage.setItem('fm_user', JSON.stringify(state.user));
@@ -992,6 +1001,7 @@ function initApp() {
     if ($('orBody') && _orTab !== 'katalog') muatOrTab();
     // Foto dari server (sesi lama / perubahan dari perangkat lain)
     if (state.user && (r.fotoUrl || '') !== (state.user.fotoUrl || '')) setMyFotoUrl(r.fotoUrl);
+    if (state.user && r.user && r.user.namaLengkap && r.user.namaLengkap !== state.user.namaLengkap) setMyIdentitas({ namaLengkap: r.user.namaLengkap });
     schedulePrefetch(0, true);  // lalu ambil data semua menu lain dalam 1 panggilan
     mulaiPantauOrder();
   }).catch(() => {});
@@ -5494,7 +5504,8 @@ async function renderUsers() {
   }
   $('pageContent').innerHTML = `
     <div class="filter-bar">
-      <button class="btn-primary" onclick="showAddUserModal()">+ Tambah User</button>
+      <button class="btn-primary" onclick="showUserForm()">+ Tambah User</button>
+      <button class="btn-secondary" onclick="cetakSemuaKartuOwner()">Cetak semua kartu owner</button>
     </div>
     <div id="usersBody"></div>
   `;
@@ -5504,6 +5515,7 @@ async function renderUsers() {
 async function loadUsers() {
   return apiCached('getUsers', res => {
   if (!res || !res.success) return;
+  _users = res.data;
   const rows = res.data.map(u => `
     <tr>
       <td class="fw-600"><div class="item-cell"><span class="user-avatar sm">${avatarHtml(u.NamaLengkap || u.Username, u.FotoUrl)}</span><span>${escapeHtml(u.Username)}</span></div></td>
@@ -5511,11 +5523,13 @@ async function loadUsers() {
       <td>${escapeHtml(u.Email || '-')}</td>
       <td><span class="badge ${u.Role === 'Admin' ? 'info' : 'neutral'}">${u.Role}</span></td>
       <td><span class="badge ${u.Status === 'Aktif' ? 'success' : 'neutral'}">${u.Status}</span></td>
-      <td class="row-actions">
+      <td><div class="row-actions">
+        <button class="btn-sm btn-secondary" onclick='showUserForm(${jsArg(u.Username)})'>Edit</button>
+        ${u.Role === 'Owner' && u.Status === 'Aktif' ? `<button class="btn-sm btn-secondary" onclick='showKartuOwner(${jsArg(u.Username)})'>Kartu</button>` : ''}
         <button class="btn-sm btn-secondary" onclick='showResetPasswordModal(${jsArg(u.Username)})'>Reset PW</button>
         <button class="btn-sm btn-secondary" onclick='toggleUser(${jsArg(u.Username)})'>${u.Status === 'Aktif' ? 'Nonaktifkan' : 'Aktifkan'}</button>
         ${u.Username.toLowerCase() !== state.user.username.toLowerCase() ? `<button class="btn-sm btn-danger" onclick='deleteUserConfirm(${jsArg(u.Username)})'>Hapus</button>` : ''}
-      </td>
+      </div></td>
     </tr>
   `).join('');
   $('usersBody').innerHTML = `
@@ -5527,43 +5541,7 @@ async function loadUsers() {
   });
 }
 
-function showAddUserModal() {
-  openModal('Tambah User Baru', `
-    <div class="form-grid">
-      <div class="field"><label>Username *</label><input type="text" id="u_username"></div>
-      <div class="field"><label>Password *</label><input type="password" id="u_password" placeholder="Min 6 karakter"></div>
-      <div class="field"><label>Nama Lengkap *</label><input type="text" id="u_nama"></div>
-      <div class="field"><label>Email</label><input type="email" id="u_email"></div>
-      <div class="field"><label>Role *</label><select id="u_role"><option value="User">User</option><option value="Admin">Admin</option></select></div>
-    </div>
-    <div class="modal-footer" style="margin:20px -24px -24px;">
-      <button class="btn-secondary" onclick="closeModal()">Batal</button>
-      <button class="btn-primary" onclick="saveUser()">Simpan</button>
-    </div>
-  `, { small: true });
-}
-
-async function saveUser() {
-  const data = {
-    username: $('u_username').value.trim(),
-    password: $('u_password').value,
-    namaLengkap: $('u_nama').value.trim(),
-    email: $('u_email').value.trim(),
-    role: $('u_role').value
-  };
-  if (!data.username || !data.password || !data.namaLengkap) {
-    showToast('Lengkapi field wajib', 'warning'); return;
-  }
-  if (data.password.length < 6) { showToast('Password minimal 6 karakter', 'warning'); return; }
-  const res = await api('addUser', data);
-  if (res && res.success) {
-    showToast(res.message, 'success');
-    closeModal();
-    softReload(loadUsers);
-  } else {
-    showToast(res ? res.message : 'Error', 'danger');
-  }
-}
+// Form tambah / edit user dan kartu owner: OwnerUi.html
 
 function showResetPasswordModal(username) {
   openModal('Reset Password: ' + username, `
@@ -5759,6 +5737,7 @@ function renderProfile() {
         <div><div class="text-xs text-muted">Nama Lengkap</div><div class="fw-600">${escapeHtml(u.namaLengkap || '-')}</div></div>
         <div><div class="text-xs text-muted">Role</div><div><span class="badge ${u.role === 'Admin' ? 'info' : 'neutral'}">${u.role}</span></div></div>
       </div>
+      ${u.role === 'Owner' ? '<button type="button" class="btn-primary" onclick="showKartuOwner()">Lihat kartu owner saya</button>' : ''}
       <hr style="border:none; border-top:1px solid var(--border); margin:16px 0;">
       <div class="card-title mb-3">Ganti Password</div>
       <div class="form-grid">
@@ -5780,7 +5759,7 @@ async function onPickFotoProfil(input) {
   if (!f) return;
   let dataUrl;
   try {
-    dataUrl = await resizeImage(f, 300);
+    dataUrl = await gambarUnggah(f, 600);  // cukup tajam untuk kartu owner
   } catch (e) {
     showToast(e.message, 'danger');
     return;
