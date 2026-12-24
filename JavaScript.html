@@ -1182,6 +1182,25 @@ function kartuRingkas(cls, ico, label, nilai, meta) {
     <div class="stat-value">${nilai}</div>${meta ? `<div class="stat-meta">${meta}</div>` : ''}</div>`;
 }
 // Penjualan & Pembelian: total, jumlah nota, rata-rata, belum lunas (dari daftar yang sedang tampil)
+/**
+ * Baris tabel Penjualan / Pembelian dikelompokkan per tanggal (data sudah urut terbaru). Judul tanggal
+ * memuat subtotal `kolom`, tepat di kolom ke-3 dst.; nota yang dihapus tidak dijumlah.
+ */
+function barisPerTanggal(data, kolom, barisHtml) {
+  const hari = new Map();
+  data.forEach(p => { if (!hari.has(p.Tanggal)) hari.set(p.Tanggal, []); hari.get(p.Tanggal).push(p); });
+  return Array.from(hari, ([tanggal, arr]) => {
+    const aktif = arr.filter(p => p.StatusRecord !== 'Dihapus');
+    const jumlah = k => aktif.reduce((s, p) => s + (Number(p[k]) || 0), 0);
+    return `
+    <tr style="background:var(--surface-2)">
+      <td class="fw-700" colspan="2">${tanggal} <span class="text-xs text-muted">· ${aktif.length} nota</span></td>
+      ${kolom.map(k => `<td class="num fw-700">${fmtRp(jumlah(k))}</td>`).join('')}
+      <td colspan="3"></td>
+    </tr>` + arr.map(barisHtml).join('');
+  }).join('');
+}
+
 function ringkasanNota(judul, ico, aktif, meta) {
   const total = aktif.reduce((s, p) => s + Number(p.Total || 0), 0);
   const belum = aktif.filter(p => p.StatusBayar !== 'Lunas');
@@ -2326,12 +2345,11 @@ function renderPembelianTable() {
     $('pembelianBody').innerHTML = '<div class="card"><div class="empty-state"><div class="icon">🔍</div>Tidak ada pembelian yang cocok</div></div>';
     return;
   }
-  const rows = data.map(p => {
+  const rows = barisPerTanggal(data, ['Total', 'TotalBayar', 'SisaTagihan'], p => {
     if (p._pending) {
       return `
     <tr class="row-pending">
       <td class="font-mono text-xs">${escapeHtml(p.IDPembelian)}</td>
-      <td>${p.Tanggal}</td>
       <td>${escapeHtml(p.Supplier || '-')}</td>
       <td class="num fw-600">${fmtRp(p.Total)}</td>
       <td class="num">${fmtRp(p.TotalBayar)}</td>
@@ -2353,7 +2371,6 @@ function renderPembelianTable() {
     return `
     <tr ${rowStyle}>
       <td class="font-mono text-xs">${escapeHtml(p.IDPembelian)}${isDeleted ? ' <span class="badge danger">DIHAPUS</span>' : (p.DiubahPada ? ' <span class="badge info">✎</span>' : '')}</td>
-      <td>${p.Tanggal}</td>
       <td>${escapeHtml(p.Supplier || '-')}</td>
       <td class="num fw-600">${fmtRp(p.Total)}</td>
       <td class="num">${fmtRp(p.TotalBayar)}</td>
@@ -2363,7 +2380,7 @@ function renderPembelianTable() {
       <td><div class="row-actions">${actions.join('')}</div></td>
     </tr>
   `;
-  }).join('');
+  });
   // Hitung total hanya record AKTIF
   const aktif = data.filter(p => p.StatusRecord !== 'Dihapus');
   $('pembelianBody').innerHTML = `
@@ -2374,7 +2391,7 @@ function renderPembelianTable() {
         [{ key: 'nilai', label: 'Total Nilai', color: '#2563eb' }], 'pb')}
     </div>
     <div class="card"><div class="table-wrap"><table class="table">
-      <thead><tr><th>ID</th><th>Tanggal</th><th>Supplier</th><th class="num">Total</th><th class="num">Bayar</th><th class="num">Sisa</th><th>Status</th><th>Oleh</th><th>Aksi</th></tr></thead>
+      <thead><tr><th>ID</th><th>Supplier</th><th class="num">Total</th><th class="num">Bayar</th><th class="num">Sisa</th><th>Status</th><th>Oleh</th><th>Aksi</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div></div>
   `;
@@ -3063,12 +3080,11 @@ function renderPenjualanTable() {
     $('penjualanBody').innerHTML = '<div class="card"><div class="empty-state"><div class="icon">🔍</div>Tidak ada hasil</div></div>';
     return;
   }
-  const rows = data.map(p => {
+  const rows = barisPerTanggal(data, ['Total', 'LabaKotor', 'SisaTagihan'], p => {
     if (p._pending) {
       return `
     <tr class="row-pending">
       <td class="font-mono text-xs">${escapeHtml(p.IDPenjualan)}</td>
-      <td>${p.Tanggal}</td>
       <td>${escapeHtml(p.Pelanggan || 'Umum')}</td>
       <td class="num fw-600">${fmtRp(p.Total)}</td>
       <td class="num text-muted">…</td>
@@ -3092,7 +3108,6 @@ function renderPenjualanTable() {
     return `
     <tr ${rowStyle}>
       <td class="font-mono text-xs">${escapeHtml(p.IDPenjualan)}${isDeleted ? ' <span class="badge danger">DIHAPUS</span>' : (p.DiubahPada ? ' <span class="badge info">✎</span>' : '')}</td>
-      <td>${p.Tanggal}</td>
       <td>${escapeHtml(p.Pelanggan || 'Umum')}</td>
       <td class="num fw-600">${fmtRp(p.Total)}</td>
       <td class="num" style="color:${Number(p.LabaKotor) > 0 ? 'var(--success)' : 'var(--danger)'}">${fmtRp(p.LabaKotor)}</td>
@@ -3102,7 +3117,7 @@ function renderPenjualanTable() {
       <td><div class="row-actions">${actions.join('')}</div></td>
     </tr>
   `;
-  }).join('');
+  });
   const aktif = data.filter(p => p.StatusRecord !== 'Dihapus');
   const labaAll = aktif.reduce((s, p) => s + Number(p.LabaKotor), 0);
   $('penjualanBody').innerHTML = `
@@ -3113,7 +3128,7 @@ function renderPenjualanTable() {
         [{ key: 'jual', label: 'Penjualan', color: '#f26522' }, { key: 'laba', label: 'Laba', color: '#15803d' }], 'pj', { margin: ['laba', 'jual'] })}
     </div>
     <div class="card"><div class="table-wrap"><table class="table">
-      <thead><tr><th>ID</th><th>Tanggal</th><th>Pelanggan</th><th class="num">Total</th><th class="num">Laba</th><th class="num">Sisa</th><th>Status</th><th>Oleh</th><th>Aksi</th></tr></thead>
+      <thead><tr><th>ID</th><th>Pelanggan</th><th class="num">Total</th><th class="num">Laba</th><th class="num">Sisa</th><th>Status</th><th>Oleh</th><th>Aksi</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div></div>
   `;
