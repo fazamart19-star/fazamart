@@ -1112,6 +1112,38 @@ function toggleSidebar(force) {
   else sb.classList.toggle('open');
 }
 
+// ===== TABEL BERGULIR =====
+// .table-wrap.gulir: isi tabel bergulir di dalam kartunya, judul kolom menempel. Tingginya diatur di
+// sini setiap isi halaman berubah, dan posisi gulir dipertahankan saat tabel digambar ulang.
+let _gulirPos = {};
+const _gulirKunci = el => (el.closest('[id]') || {}).id;
+
+function aturGulir() {
+  const bawah = parseFloat(getComputedStyle($('pageContent')).paddingBottom) || 0;
+  const kepala = document.querySelector('.main-header');
+  document.querySelectorAll('.table-wrap.gulir').forEach(el => {
+    const bingkai = el.closest('.card').getBoundingClientRect().bottom - el.getBoundingClientRect().bottom;
+    const sisa = window.innerHeight - el.getBoundingClientRect().top - window.scrollY - bingkai - bawah;
+    // Tabel jauh di bawah (ada kartu/grafik di atasnya): kotaknya setinggi layar di bawah judul halaman
+    const layar = window.innerHeight - (kepala ? kepala.offsetHeight : 0) - bingkai - bawah;
+    el.style.maxHeight = Math.max(320, sisa >= 400 ? sisa : layar) + 'px';
+    const pos = _gulirPos[_gulirKunci(el)];
+    if (pos && !el.dataset.pulih) { el.scrollTop = pos.top; el.scrollLeft = pos.left; }
+    el.dataset.pulih = '1';
+  });
+}
+
+new MutationObserver(aturGulir).observe($('pageContent'), { childList: true, subtree: true });
+window.addEventListener('resize', aturGulir);
+document.addEventListener('scroll', e => {
+  const el = e.target;
+  if (el.classList && el.classList.contains('gulir')) _gulirPos[_gulirKunci(el)] = { top: el.scrollTop, left: el.scrollLeft };
+}, true);
+// Ganti halaman, tab, filter, atau pencarian → tabel mulai dari atas lagi
+['click', 'input', 'change'].forEach(jenis => document.addEventListener(jenis, e => {
+  if (e.target.closest && e.target.closest('.nav-link, .tab-bar, .filter-bar')) _gulirPos = {};
+}, true));
+
 // ===== MODAL =====
 function openModal(title, bodyHtml, opts) {
   $('modalTitle').textContent = title;
@@ -1942,7 +1974,7 @@ function renderKontakTable() {
     </tr>`).join('');
 
   let html = data.length
-    ? `<div class="card"><div class="table-wrap"><table class="table kontak-tabel">
+    ? `<div class="card"><div class="table-wrap gulir"><table class="table kontak-tabel">
         <thead><tr><th>Nama</th><th>No. HP / WA</th><th class="num">Poin</th>${kepala}<th></th></tr></thead>
         <tbody>${rows}</tbody></table></div></div>`
     : '<div class="card"><div class="empty-state"><div class="icon">👥</div>Belum ada kontak yang cocok</div></div>';
@@ -2247,7 +2279,7 @@ function renderInventoryTable(data) {
   }).join('');
 
   $('inventoryBody').innerHTML = `
-    <div class="card"><div class="table-wrap"><table class="table">
+    <div class="card"><div class="table-wrap gulir"><table class="table">
       <thead><tr>
         <th>Barang</th><th>Kategori</th><th>Level stok</th>
         <th class="num">HPP Avg</th><th class="num">Nilai Stok</th><th class="num">Harga Jual</th>
@@ -2390,7 +2422,7 @@ function renderPembelianTable() {
       ${renderLineAreaChart(groupByPeriode(aktif, { nilai: r => r.Total }),
         [{ key: 'nilai', label: 'Total Nilai', color: '#2563eb' }], 'pb')}
     </div>
-    <div class="card"><div class="table-wrap"><table class="table">
+    <div class="card"><div class="table-wrap gulir"><table class="table">
       <thead><tr><th>ID</th><th>Supplier</th><th class="num">Total</th><th class="num">Bayar</th><th class="num">Sisa</th><th>Status</th><th>Oleh</th><th>Aksi</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div></div>
@@ -3127,7 +3159,7 @@ function renderPenjualanTable() {
       ${renderLineAreaChart(groupByPeriode(aktif, { jual: r => r.Total, laba: r => r.LabaKotor }),
         [{ key: 'jual', label: 'Penjualan', color: '#f26522' }, { key: 'laba', label: 'Laba', color: '#15803d' }], 'pj', { margin: ['laba', 'jual'] })}
     </div>
-    <div class="card"><div class="table-wrap"><table class="table">
+    <div class="card"><div class="table-wrap gulir"><table class="table">
       <thead><tr><th>ID</th><th>Pelanggan</th><th class="num">Total</th><th class="num">Laba</th><th class="num">Sisa</th><th>Status</th><th>Oleh</th><th>Aksi</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div></div>
@@ -3801,7 +3833,7 @@ function _hpRenderBayar() {
       <div class="stat-card ${hpJenis === 'Hutang' ? 'danger' : 'success'}"><div class="stat-icon">💵</div><div class="stat-label">${label} pada periode</div><div class="stat-value">${fmtRp(total(list))}</div></div>
       <div class="stat-card"><div class="stat-icon">📋</div><div class="stat-label">Jumlah pembayaran</div><div class="stat-value">${list.length}</div></div>
     </div>
-    <div class="card">${list.length === 0 ? '<div class="empty-state">Tidak ada pembayaran pada periode ini</div>' : `<div class="table-wrap"><table class="table">
+    <div class="card">${list.length === 0 ? '<div class="empty-state">Tidak ada pembayaran pada periode ini</div>' : `<div class="table-wrap gulir"><table class="table">
       <thead><tr><th>Pihak</th><th>Jenis</th><th class="num">Jumlah</th><th class="num">Sisa setelahnya</th><th>Catatan</th><th>Oleh</th><th>Ref</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>`}</div>
@@ -4002,7 +4034,7 @@ function renderHpBody() {
       <span class="grup-pemisah" aria-hidden="true"></span>
       ${_hpChipView()}
     </div>
-    <div class="card">${list.length === 0 ? '<div class="empty-state">Tidak ada data dengan status ini</div>' : `<div class="table-wrap"><table class="table">
+    <div class="card">${list.length === 0 ? '<div class="empty-state">Tidak ada data dengan status ini</div>' : `<div class="table-wrap gulir"><table class="table">
       <thead><tr><th>ID</th><th>Tanggal</th><th>Pihak</th><th>Ref</th><th class="num">Total</th><th class="num">Terbayar</th><th class="num">Sisa</th><th>Status</th><th></th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>`}</div>
@@ -4591,7 +4623,7 @@ async function loadKas() {
       <div class="stat-card ${kasTab === 'pemasukan' ? 'success' : 'warn'}"><div class="stat-icon">${kasTab === 'pemasukan' ? '💰' : '💸'}</div><div class="stat-label">Total ${kasTab === 'pemasukan' ? 'Pemasukan' : 'Pengeluaran'}</div><div class="stat-value">${fmtRp(total)}</div></div>
       <div class="stat-card"><div class="stat-icon">📋</div><div class="stat-label">Jumlah Transaksi</div><div class="stat-value">${res.data.length}</div></div>
     </div>
-    <div class="card"><div class="table-wrap"><table class="table">
+    <div class="card"><div class="table-wrap gulir"><table class="table">
       <thead><tr><th>Tanggal</th><th>Kategori</th><th class="num">Jumlah</th><th>${kasTab === 'pemasukan' ? 'Sumber' : 'Penerima'}</th><th>Catatan</th><th>Oleh</th>${isAdmin ? '<th>Aksi</th>' : ''}</tr></thead>
       <tbody>${rows}</tbody>
     </table></div></div>

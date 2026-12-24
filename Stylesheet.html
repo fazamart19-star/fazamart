@@ -552,9 +552,10 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
 .table tbody tr:hover { background: var(--surface-2); }
 .table tbody tr:last-child td { border-bottom: none; }
 .table .num { text-align: right; font-variant-numeric: tabular-nums; }
-/* Daftar Barang: isi tabel bergulir di kotaknya, judul kolom menempel */
+/* Isi tabel bergulir di kotaknya, judul kolom menempel (Daftar Barang & .gulir) */
 .brg-hal .table-wrap { overflow: auto; overscroll-behavior: contain; }
-.brg-hal .table thead th { position: sticky; top: 0; z-index: 2; background: var(--surface); box-shadow: inset 0 -1px 0 var(--border-strong); }
+.table-wrap.gulir { overflow: auto; }
+.brg-hal .table thead th, .table-wrap.gulir .table thead th { position: sticky; top: 0; z-index: 2; background: var(--surface); box-shadow: inset 0 -1px 0 var(--border-strong); }
 .th-urut { display: inline-flex; align-items: center; gap: 2px; padding: 4px 0; border: 0; background: none; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; white-space: nowrap; cursor: pointer; }
 .th-urut span { font-size: 9px; color: var(--brand); } .th-urut span:empty { display: none; }
 @media (min-width: 769px) and (max-width: 1360px) { .brg-hal .table th, .brg-hal .table td { padding-left: 8px; padding-right: 8px; } }
