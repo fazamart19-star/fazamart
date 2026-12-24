@@ -1162,6 +1162,7 @@ function closeModal() {
 // ===== DASHBOARD =====
 let currentPeriod = 'today';
 let trendView = 'chart';
+let trendSeri = 'semua';  // 'semua' | 'penjualan' | 'laba'
 let _dashTrend = [];
 
 const ICO = {
@@ -1300,9 +1301,13 @@ async function renderDashboard() {
             <div class="dash-title">Penjualan & Laba</div>
             <div class="dash-sub">${dashJudulSeri(d, harian)}</div>
           </div>
-          <div class="seg sm" id="trendSeg">
-            <button class="seg-btn ${trendView === 'chart' ? 'active' : ''}" onclick="setTrendView('chart')">Grafik</button>
-            <button class="seg-btn ${trendView === 'table' ? 'active' : ''}" onclick="setTrendView('table')">Tabel</button>
+          <div class="trend-alat">
+            <div class="seg sm" id="trendSeriSeg"${trendView === 'table' ? ' hidden' : ''}>${[['semua', 'Keduanya'], ['penjualan', 'Penjualan'], ['laba', 'Laba kotor']].map(([k, l]) =>
+              `<button class="seg-btn ${trendSeri === k ? 'active' : ''}" data-seri="${k}" onclick="setTrendSeri('${k}')">${l}</button>`).join('')}</div>
+            <div class="seg sm" id="trendSeg">
+              <button class="seg-btn ${trendView === 'chart' ? 'active' : ''}" onclick="setTrendView('chart')">Grafik</button>
+              <button class="seg-btn ${trendView === 'table' ? 'active' : ''}" onclick="setTrendView('table')">Tabel</button>
+            </div>
           </div>
         </div>
         <div id="trendBody">${renderTrendChart(_dashTrend)}</div>
@@ -1595,14 +1600,22 @@ function setTrendView(v) {
   document.querySelectorAll('#trendSeg .seg-btn').forEach((b, i) => {
     b.classList.toggle('active', (i === 0) === (v === 'chart'));
   });
+  $('trendSeriSeg').hidden = v === 'table';
   $('trendBody').innerHTML = renderTrendChart(_dashTrend);
 }
 
-function fmtAxis(n) {
+function setTrendSeri(v) {
+  trendSeri = v;
+  document.querySelectorAll('#trendSeriSeg .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.seri === v));
+  $('trendBody').innerHTML = renderTrendChart(_dashTrend);
+}
+
+function fmtAxis(n, desimal = 1) {
   if (state.hideNominal) return '•••';
-  if (n >= 1e9) return (n / 1e9).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' M';
-  if (n >= 1e6) return (n / 1e6).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' jt';
-  if (n >= 1e3) return (n / 1e3).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' rb';
+  const opsi = { maximumFractionDigits: desimal };
+  if (n >= 1e9) return (n / 1e9).toLocaleString('id-ID', opsi) + ' M';
+  if (n >= 1e6) return (n / 1e6).toLocaleString('id-ID', opsi) + ' jt';
+  if (n >= 1e3) return (n / 1e3).toLocaleString('id-ID', opsi) + ' rb';
   return String(Math.round(n));
 }
 
@@ -1631,10 +1644,11 @@ function renderTrendChart(trend) {
       <thead><tr><th>Tanggal</th><th class="num">Penjualan</th><th class="num">Pembelian</th><th class="num">Laba Kotor</th></tr></thead>
       <tbody>${rows}</tbody></table></div>`;
   }
-  return renderLineAreaChart(trend, [
+  const seri = [
     { key: 'penjualan', label: 'Penjualan', color: '#f26522' },
     { key: 'laba', label: 'Laba kotor', color: '#2563eb' }
-  ], 'dash', { H: 300 });
+  ].filter(s => trendSeri === 'semua' || s.key === trendSeri);
+  return renderLineAreaChart(trend, seri, 'dash', { H: 300, duaSkala: true });
 }
 
 // Jumlahkan baris aktif per hari (≤ 62 hari rentang) atau per bulan; hari kosong diisi 0.
@@ -1690,20 +1704,25 @@ function lcKurva(p) {
 }
 
 // Grafik garis + area samar (inline SVG). series: [{key, label, color}]
+// opts.duaSkala: tiap seri berskala sendiri; seri pertama di sumbu kiri, seri kedua di kanan.
 function renderLineAreaChart(points, series, uid, opts) {
   if (!points || points.length === 0) {
     return '<div class="empty-state"><div class="icon">📈</div>Belum ada data</div>';
   }
-  const W = window.innerWidth < 560 ? 420 : 800, H = (opts && opts.H) || 240, pl = 52, pr = 18, pt = 12, pb = 28;  // HP: viewBox sempit agar teks terbaca
+  const dua = !!(opts && opts.duaSkala) && series.length === 2;
+  const W = window.innerWidth < 560 ? 420 : 800, H = (opts && opts.H) || 240, pl = 52, pr = dua ? 52 : 18, pt = 12, pb = 28;  // HP: viewBox sempit agar teks terbaca
   const iw = W - pl - pr, ih = H - pt - pb, n = points.length;
-  const max = niceMax(Math.max.apply(null, points.map(p => Math.max.apply(null, series.map(s => p[s.key]))).concat([0])));
+  const puncak = daftar => niceMax(Math.max.apply(null, points.map(p => Math.max.apply(null, daftar.map(s => p[s.key]))).concat([0])));
+  const maks = series.map(s => puncak(dua ? [s] : series));  // skala per seri
   const x = i => pl + (n === 1 ? iw / 2 : (i * iw) / (n - 1));
-  const y = v => pt + ih - (Math.max(v, 0) / max) * ih;
+  const y = (v, si) => pt + ih - (Math.max(v, 0) / maks[si]) * ih;
+  const angka = (si, i, px, rata) => `<text class="lc-axis" x="${px}" y="${pt + (ih * i) / 4 + 4}" text-anchor="${rata}"` +
+    `${dua ? ` style="fill:${series[si].color}"` : ''}>${fmtAxis(maks[si] * (4 - i) / 4, 2)}</text>`;
   let grid = '';
   for (let i = 0; i <= 4; i++) {
     const gy = pt + (ih * i) / 4;
-    grid += `<line class="lc-grid" x1="${pl}" x2="${W - pr}" y1="${gy}" y2="${gy}"/>` +
-            `<text class="lc-axis" x="${pl - 8}" y="${gy + 4}" text-anchor="end">${fmtAxis(max * (4 - i) / 4)}</text>`;
+    grid += `<line class="lc-grid" x1="${pl}" x2="${W - pr}" y1="${gy}" y2="${gy}"/>` + angka(0, i, pl - 8, 'end') +
+            (dua ? angka(1, i, W - pr + 8, 'start') : '');
   }
   const every = Math.ceil(n / (W < 600 ? 5 : 8));
   let xl = '';
@@ -1715,22 +1734,22 @@ function renderLineAreaChart(points, series, uid, opts) {
   series.forEach((s, si) => {
     const gid = `lcg-${uid}-${si}`;
     defs += `<linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${s.color}" stop-opacity="0.28"/><stop offset="1" stop-color="${s.color}" stop-opacity="0.02"/></linearGradient>`;
-    const pts = points.map((p, i) => [x(i), y(p[s.key])]);
-    const line = n === 1 ? `M${pl},${y(points[0][s.key]).toFixed(1)} L${W - pr},${y(points[0][s.key]).toFixed(1)}` : lcKurva(pts);
+    const pts = points.map((p, i) => [x(i), y(p[s.key], si)]);
+    const line = n === 1 ? `M${pl},${y(points[0][s.key], si).toFixed(1)} L${W - pr},${y(points[0][s.key], si).toFixed(1)}` : lcKurva(pts);
     const x0 = n === 1 ? pl : x(0), x1 = n === 1 ? W - pr : x(n - 1);
     body += `<path class="lc-area" d="${line} L${x1},${pt + ih} L${x0},${pt + ih} Z" fill="url(#${gid})"/>` +
             `<path class="lc-line" pathLength="1" d="${line}" fill="none" stroke="${s.color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
   });
   let dots = '';
   if (showDots) points.forEach((p, i) => {
-    series.forEach(s => { dots += `<circle class="lc-dot" cx="${x(i).toFixed(1)}" cy="${y(p[s.key]).toFixed(1)}" r="3.5" fill="var(--surface, #fff)" stroke="${s.color}" stroke-width="2"/>`; });
+    series.forEach((s, si) => { dots += `<circle class="lc-dot" cx="${x(i).toFixed(1)}" cy="${y(p[s.key], si).toFixed(1)}" r="3.5" fill="var(--surface, #fff)" stroke="${s.color}" stroke-width="2"/>`; });
   });
   // Kursor vertikal + titik sorot (digerakkan oleh lcMove lewat CSS transform → meluncur halus)
   const hl = series.map(s => `<g class="lc-hl"><circle class="lc-ring" r="7" fill="${s.color}"/><circle r="5.5" fill="var(--surface, #fff)" stroke="${s.color}" stroke-width="3"/></g>`).join('');
   const cursor = `<line class="lc-cursor" x1="0" x2="0" y1="${pt}" y2="${pt + ih}"/>`;
   window._lcData = window._lcData || {};
-  window._lcData[uid] = { points, series, W, H, pl, iw, pt, ih, n, max, margin: (opts && opts.margin) || null };
-  const legend = series.map(s => `<span><i style="background:${s.color}"></i>${escapeHtml(s.label)}</span>`).join('');
+  window._lcData[uid] = { points, series, W, H, pl, iw, pt, ih, n, maks, margin: (opts && opts.margin) || null };
+  const legend = series.map((s, si) => `<span><i style="background:${s.color}"></i>${escapeHtml(s.label)}${dua ? (si ? ' (kanan)' : ' (kiri)') : ''}</span>`).join('');
   return `
     <div class="tc-legend">${legend}</div>
     <div class="lc" id="lc-${uid}" onpointermove="lcMove(event,'${uid}')" onpointerdown="lcMove(event,'${uid}')" onpointerleave="lcLeave('${uid}')">
@@ -1762,11 +1781,11 @@ function lcMove(e, uid) {
   const i = c.n === 1 ? 0 : Math.max(0, Math.min(c.n - 1, Math.round(((vx - c.pl) / c.iw) * (c.n - 1))));
   const p = c.points[i];
   const px = c.n === 1 ? c.pl + c.iw / 2 : c.pl + (i * c.iw) / (c.n - 1);
-  const yOf = v => c.pt + c.ih - (Math.max(v, 0) / c.max) * c.ih;
+  const yOf = (v, si) => c.pt + c.ih - (Math.max(v, 0) / c.maks[si]) * c.ih;
   svg.querySelector('.lc-cursor').style.transform = `translateX(${px}px)`;
   let topY = c.H;
   svg.querySelectorAll('.lc-hl').forEach((g, si) => {
-    const y = yOf(p[c.series[si].key]);
+    const y = yOf(p[c.series[si].key], si);
     topY = Math.min(topY, y);
     g.style.transform = `translate(${px}px,${y}px)`;
   });
