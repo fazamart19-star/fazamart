@@ -1808,6 +1808,78 @@ function addAngsuran(token, idHutangPiutang, jumlah, tanggal, catatan) {
   }
 }
 
+/**
+ * Satu uang untuk beberapa nota belum lunas milik satu nama: dibagi ke nota TERLAMA dulu, tiap nota
+ * yang kebagian mendapat satu baris Angsuran biasa.
+ * data = { jenis, nama, jumlah, sisaTotal (yang dilihat pengguna), tanggal, catatan, clientId, ulang }
+ */
+function addAngsuranGabungan(token, data) {
+  const auth = checkAuth(token);
+  if (!auth.ok) return { success: false, message: auth.error };
+  const d = data || {};
+  const jumlah = Number(d.jumlah);
+  if (!jumlah || jumlah <= 0) return { success: false, message: 'Jumlah pembayaran tidak valid' };
+  const kunci = _kunciNama(d.nama);
+  if (!kunci || (d.jenis !== 'Piutang' && d.jenis !== 'Hutang')) return { success: false, message: 'Permintaan tidak valid' };
+
+  return _denganLock(() => {
+    const agSheet = getSheet(SHEETS.ANGSURAN);
+    const cid = _idDariKlien(d, 'AG');
+    if (!cid) return { success: false, message: 'Nomor pembayaran tidak valid' };
+    const lama = _hasilSebelumnya(auth.user.username, cid, d, agSheet, 'id');
+    if (lama) return lama;
+
+    const sheet = getSheet(SHEETS.HUTANG_PIUTANG);
+    const values = sheet.getDataRange().getValues();
+    const headers = values[0];
+    const nota = values.slice(1).map((row, i) => {
+      const o = { baris: i + 2, nilai: row };
+      headers.forEach((h, k) => { o[h] = row[k]; });
+      return o;
+    }).filter(h => h.Jenis === d.jenis && String(h.Status) === 'Belum Lunas' && _kunciNama(h.Pihak) === kunci)
+      .sort((a, b) => formatDate(a.Tanggal).localeCompare(formatDate(b.Tanggal)) ||
+        formatDateTime(a.DibuatPada).localeCompare(formatDateTime(b.DibuatPada)));
+
+    const sisaTotal = nota.reduce((s, h) => s + Number(h.Sisa || 0), 0);
+    if (Math.abs(sisaTotal - Number(d.sisaTotal)) > 0.01) {
+      return { success: false, berubah: true, message: 'Data ' + d.jenis.toLowerCase() + ' sudah berubah. Periksa lagi pembagiannya.' };
+    }
+    if (jumlah > sisaTotal + 0.01) return { success: false, message: 'Pembayaran melebihi total sisa: ' + sisaTotal };
+
+    const tgl = d.tanggal ? new Date(d.tanggal) : new Date();
+    const catatan = 'Bayar gabungan Rp ' + Math.round(jumlah).toLocaleString('id-ID') + (d.catatan ? ' · ' + d.catatan : '');
+    const barisAngsuran = [];
+    const dibayar = [];
+    let uang = jumlah;
+    nota.forEach(h => {
+      const sisaLama = Number(h.Sisa || 0);
+      const bayar = Math.min(uang, sisaLama);
+      if (bayar <= 0.01) return;
+      uang -= bayar;
+      const terbayar = (Number(h.Terbayar) || 0) + bayar;
+      const sisa = Number(h.Total || 0) - terbayar;
+      barisAngsuran.push([
+        barisAngsuran.length ? cid + '-' + (barisAngsuran.length + 1) : cid,
+        h.IDHutangPiutang, tgl, bayar, sisa, catatan, auth.user.username, new Date()
+      ]);
+      dibayar.push({ h: h, bayar: bayar, terbayar: terbayar, sisa: sisa });
+    });
+    // Baris Angsuran ditulis lebih dulu: ulangan sesudah gagal di tengah jalan menemukan ID-nya
+    _appendRows(agSheet, barisAngsuran);
+    dibayar.forEach(x => {
+      _tulisKolomBaris(sheet, x.h.baris, headers, x.h.nilai,
+        { Terbayar: x.terbayar, Sisa: x.sisa, Status: x.sisa <= 0.01 ? 'Lunas' : 'Belum Lunas' });
+      if (x.h.IDReferensi) updateLunasReferensi(x.h.IDReferensi, x.bayar);
+    });
+
+    logActivity(auth.user.username, 'ADD_ANGSURAN_GABUNGAN', d.nama + ' Rp ' + jumlah + ' (' + dibayar.length + ' nota)');
+    const hasil = { success: true, id: cid, message: 'Pembayaran dibagi ke ' + dibayar.length + ' nota' };
+    SpreadsheetApp.flush();
+    _ingatHasil(auth.user.username, cid, hasil, hasil);
+    return hasil;
+  });
+}
+
 function updateLunasReferensi(idRef, jumlahBayar) {
   // Update di Pembelian atau Penjualan
   const idTrimmed = String(idRef || '').trim();

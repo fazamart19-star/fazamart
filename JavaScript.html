@@ -3808,6 +3808,104 @@ function _hpTombolRekap(nama) {
   return `<button class="btn-sm btn-secondary" onclick='event.stopPropagation(); showRekap(${jsArg(hpJenis)}, ${jsArg(nama)})'>🧾 Rekap</button>`;
 }
 
+// ===== BAYAR GABUNGAN: satu uang untuk beberapa nota, terlama dulu =====
+let _bg = null;  // { jenis, nama, nota, sisaTotal, cid, ulang }
+
+/** Nota belum lunas satu nama, urut terlama (urutan yang sama dipakai server). */
+function _bgNota(kunci) {
+  return _hpData.filter(d => d.Status === 'Belum Lunas' && kunciNama(d.Pihak) === kunci)
+    .sort((a, b) => String(a.Tanggal).localeCompare(String(b.Tanggal)) || String(a.DibuatPada).localeCompare(String(b.DibuatPada)));
+}
+
+function _bgBagi(nota, jumlah) {
+  let uang = Math.max(0, Number(jumlah) || 0);
+  return nota.map(d => {
+    const bayar = Math.min(uang, Number(d.Sisa) || 0);
+    uang -= bayar;
+    return { d: d, bayar: bayar, sisa: (Number(d.Sisa) || 0) - bayar };
+  });
+}
+
+function _hpTombolGabungan(g) {
+  // 'Umum' / '-' bisa berisi orang yang berbeda, jadi tidak digabung
+  if (g.kunci === 'umum' || g.kunci === '-' || _bgNota(g.kunci).length < 2) return '';
+  return `<button class="btn-sm btn-primary" onclick='event.stopPropagation(); showBayarGabungan(${jsArg(g.kunci)})'>+ Bayar</button> `;
+}
+
+function showBayarGabungan(kunci) {
+  const nota = _bgNota(kunci);
+  if (!nota.length) return;
+  _bg = {
+    jenis: hpJenis, nama: nota[0].Pihak, nota: nota,
+    sisaTotal: nota.reduce((s, d) => s + (Number(d.Sisa) || 0), 0),
+    cid: clientId('AG'), ulang: false
+  };
+  openModal('Bayar Beberapa Nota', `
+    <p class="text-sm text-muted mb-3">Pihak: <b>${escapeHtml(_bg.nama)}</b><br>${nota.length} nota · Total sisa: <b style="color:var(--danger)">${fmtRp(_bg.sisaTotal)}</b></p>
+    <div class="form-grid">
+      <div class="field"><label>Tanggal</label><input type="date" id="bg_tanggal" value="${todayStr()}"></div>
+      <div class="field"><label>Jumlah Uang *</label><input type="number" id="bg_jumlah" min="0" max="${_bg.sisaTotal}" placeholder="0" oninput="renderBagian()">
+        <button type="button" class="btn-sm btn-secondary mt-2" onclick="$('bg_jumlah').value = _bg.sisaTotal; renderBagian()">Lunasi semua</button></div>
+      <div class="field full"><label>Catatan</label><input type="text" id="bg_catatan"></div>
+    </div>
+    <div id="bg_bagian" class="mt-3"></div>
+    <div class="modal-footer" style="margin:20px -24px -24px;">
+      <button class="btn-secondary" onclick="closeModal()">Batal</button>
+      <button class="btn-primary" id="bg_simpan" onclick="saveBayarGabungan()">Simpan</button>
+    </div>
+  `, { large: true });
+  renderBagian();
+}
+
+function renderBagian() {
+  const jumlah = Number($('bg_jumlah').value) || 0;
+  const lebih = jumlah > _bg.sisaTotal;
+  const rows = _bgBagi(_bg.nota, jumlah).map(x => `
+    <tr>
+      <td>${x.d.Tanggal}</td>
+      <td class="num">${fmtRp(x.d.Sisa)}</td>
+      <td class="num fw-700">${fmtRp(x.bayar)}</td>
+      <td class="num">${x.sisa <= 0 ? '<span class="badge success">Lunas</span>' : fmtRp(x.sisa)}</td>
+    </tr>`).join('');
+  $('bg_bagian').innerHTML = `
+    ${lebih ? `<p class="text-sm" style="color:var(--danger)">Uang melebihi total sisa. Kembalikan selisihnya dan isi paling banyak ${fmtRp(_bg.sisaTotal)}.</p>` : ''}
+    <div class="table-wrap"><table class="table">
+      <thead><tr><th>Tanggal nota</th><th class="num">Sisa</th><th class="num">Dibayar</th><th class="num">Sisa sesudahnya</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`;
+  $('bg_simpan').disabled = lebih || jumlah <= 0;
+}
+
+async function saveBayarGabungan() {
+  const jumlah = Number($('bg_jumlah').value) || 0;
+  if (jumlah <= 0 || jumlah > _bg.sisaTotal) return;
+  const btn = $('bg_simpan');
+  btn.disabled = true;
+  let res;
+  try {
+    res = await api('addAngsuranGabungan', {
+      jenis: _bg.jenis, nama: _bg.nama, jumlah: jumlah, sisaTotal: _bg.sisaTotal,
+      tanggal: $('bg_tanggal').value, catatan: $('bg_catatan').value.trim(), clientId: _bg.cid, ulang: _bg.ulang
+    });
+  } catch (e) {
+    // Bisa jadi sudah tercatat di server: ulangan memakai ID yang sama. Isian dikunci agar tidak beda.
+    _bg.ulang = true;
+    showToast('Koneksi terputus. Tekan "Coba lagi" untuk memastikan, uang tidak akan tercatat dua kali.', 'warning');
+    ['bg_tanggal', 'bg_jumlah', 'bg_catatan'].forEach(id => { if ($(id)) $(id).disabled = true; });
+    if ($('bg_simpan')) { btn.disabled = false; btn.textContent = 'Coba lagi'; }
+    return;
+  }
+  if (res && res.success) {
+    showToast(res.message, 'success');
+    closeModal();
+    softReload(loadHutangPiutang);
+  } else {
+    showToast(res ? res.message : 'Error', 'danger');
+    if (res && res.berubah) { closeModal(); softReload(loadHutangPiutang); }
+    else if ($('bg_simpan')) btn.disabled = false;
+  }
+}
+
 function _hpBaris(d, anak, rekap) {
   return `
     <tr${anak}>
@@ -3847,7 +3945,7 @@ function _hpBarisPerOrang(list) {
       <td class="num">${fmtRp(g.total)}</td>
       <td class="num">${fmtRp(g.terbayar)}</td>
       <td class="num fw-700" style="color:${g.sisa > 0 ? 'var(--danger)' : 'var(--success)'}">${fmtRp(g.sisa)}</td>
-      <td></td><td>${g.sisa > 0 ? _hpTombolRekap(g.nama) : ''}</td>
+      <td></td><td>${_hpTombolGabungan(g)}${g.sisa > 0 ? _hpTombolRekap(g.nama) : ''}</td>
     </tr>` + g.rows.map(x => _hpBaris(x.d, ` class="grup-anak" data-grup="${n}"${buka ? '' : ' hidden'}`)).join('');
   }).join('');
 }
