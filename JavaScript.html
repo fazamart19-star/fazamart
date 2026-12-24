@@ -1127,6 +1127,8 @@ function aturGulir() {
     // Tabel jauh di bawah (ada kartu/grafik di atasnya): kotaknya setinggi layar di bawah judul halaman
     const layar = window.innerHeight - (kepala ? kepala.offsetHeight : 0) - bingkai - bawah;
     el.style.maxHeight = Math.max(320, sisa >= 400 ? sisa : layar) + 'px';
+    const th = el.querySelector('thead th');  // baris tanggal menempel tepat di bawah judul kolom
+    if (th) el.style.setProperty('--tinggi-judul', th.getBoundingClientRect().height + 'px');
     const pos = _gulirPos[_gulirKunci(el)];
     if (pos && !el.dataset.pulih) { el.scrollTop = pos.top; el.scrollLeft = pos.left; }
     el.dataset.pulih = '1';
@@ -1225,8 +1227,8 @@ function barisPerTanggal(data, kolom, barisHtml) {
     const aktif = arr.filter(p => p.StatusRecord !== 'Dihapus');
     const jumlah = k => aktif.reduce((s, p) => s + (Number(p[k]) || 0), 0);
     return `
-    <tr style="background:var(--surface-2)">
-      <td class="fw-700" colspan="2">${tanggal} <span class="text-xs text-muted">· ${aktif.length} nota</span></td>
+    <tr class="baris-tgl">
+      <td class="fw-700" colspan="2">${tanggal} <span class="text-xs">· ${aktif.length} nota</span></td>
       ${kolom.map(k => `<td class="num fw-700">${fmtRp(jumlah(k))}</td>`).join('')}
       <td colspan="3"></td>
     </tr>` + arr.map(barisHtml).join('');
@@ -3814,8 +3816,8 @@ function _hpRenderBayar() {
   const hari = new Map();  // data sudah urut tanggal terbaru
   list.forEach(p => { if (!hari.has(p.tanggal)) hari.set(p.tanggal, []); hari.get(p.tanggal).push(p); });
   const rows = Array.from(hari, ([tanggal, arr]) => `
-    <tr style="background:var(--surface-2)">
-      <td class="fw-700" colspan="2">${tanggal} <span class="text-xs text-muted">· ${arr.length} pembayaran</span></td>
+    <tr class="baris-tgl">
+      <td class="fw-700" colspan="2">${tanggal} <span class="text-xs">· ${arr.length} pembayaran</span></td>
       <td class="num fw-700">${fmtRp(total(arr))}</td>
       <td colspan="4"></td>
     </tr>` + arr.map(p => `

@@ -556,6 +556,9 @@ input, select, textarea { font-family: inherit; font-size: inherit; }
 .brg-hal .table-wrap { overflow: auto; overscroll-behavior: contain; }
 .table-wrap.gulir { overflow: auto; }
 .brg-hal .table thead th, .table-wrap.gulir .table thead th { position: sticky; top: 0; z-index: 2; background: var(--surface); box-shadow: inset 0 -1px 0 var(--border-strong); }
+/* Baris judul tanggal. Di tabel bergulir ia menempel di bawah judul kolom sampai baris tanggal lain menimpanya */
+.table tbody tr.baris-tgl td { background: var(--brand-soft); color: #b9430a; }
+.table-wrap.gulir tr.baris-tgl td { position: sticky; top: var(--tinggi-judul, 0px); z-index: 1; box-shadow: inset 0 -1px 0 var(--border-strong); }
 .th-urut { display: inline-flex; align-items: center; gap: 2px; padding: 4px 0; border: 0; background: none; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; white-space: nowrap; cursor: pointer; }
 .th-urut span { font-size: 9px; color: var(--brand); } .th-urut span:empty { display: none; }
 @media (min-width: 769px) and (max-width: 1360px) { .brg-hal .table th, .brg-hal .table td { padding-left: 8px; padding-right: 8px; } }

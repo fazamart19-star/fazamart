@@ -114,7 +114,7 @@ All functions exposed to the frontend are plain GAS global functions, called wit
 
 **Daftar Barang** (`BarangUi.html`): the table scrolls inside its own box (`.brg-hal`, height set by `_brgTinggi`) so the toolbar and column titles stay put; columns sort via `urutkanBarang` (choice in localStorage `fm_urut_barang`), and a variant product sorts as one row (`_brgNilaiGrup`).
 
-**Tabel bergulir**: halaman daftar lain cukup memberi `class="table-wrap gulir"` di dalam `.card`; `aturGulir` (JavaScript.html, dipicu MutationObserver pada `#pageContent`) mengatur tinggi kotak dan mempertahankan posisi gulir saat digambar ulang; klik/ketik di `.tab-bar`, `.filter-bar`, atau menu mengembalikannya ke atas.
+**Tabel bergulir**: halaman daftar lain cukup memberi `class="table-wrap gulir"` di dalam `.card`; `aturGulir` (JavaScript.html, dipicu MutationObserver pada `#pageContent`) mengatur tinggi kotak dan mempertahankan posisi gulir saat digambar ulang; klik/ketik di `.tab-bar`, `.filter-bar`, atau menu mengembalikannya ke atas. Baris judul tanggal memakai `<tr class="baris-tgl">` (warna oranye, menempel di bawah judul kolom).
 
 **Foto barang**: `Barang.Gambar` is a Drive file ID. "Lengkapi foto" in Daftar Barang (Admin) searches Open Food Facts from the browser (`cariFotoBarang`), and nothing is saved until the admin picks a photo. `Barang.GambarSumber` holds the product page URL (column created on first upload); it is validated server-side, cleared by a manual upload or delete, and `pages/toko.html` must show its credit (CC BY-SA 3.0).
 
