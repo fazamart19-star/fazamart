@@ -1833,13 +1833,62 @@ function updateLunasReferensi(idRef, jumlahBayar) {
   }
 }
 
+/**
+ * Semua pembayaran satu nota hutang/piutang, urut waktu. Uang yang dibayar saat transaksi hanya
+ * tersimpan di HutangPiutang.Terbayar (tanpa baris Angsuran), jadi baris 'Bayar awal' dihitung di
+ * sini: Terbayar − Σ angsuran. angsuranNota = baris sheet Angsuran milik nota ini.
+ */
+function _pembayaranHp(hp, angsuranNota) {
+  const cicilan = angsuranNota.map(a => ({
+    tipe: 'Angsuran', tanggal: formatDate(a.Tanggal), dibuat: formatDateTime(a.DibuatPada),
+    jumlah: Number(a.Jumlah || 0), sisa: Number(a.SisaSetelahnya || 0),
+    catatan: String(a.Catatan || ''), oleh: String(a.DibuatOleh || '')
+  })).sort((a, b) => a.tanggal.localeCompare(b.tanggal) || a.dibuat.localeCompare(b.dibuat));
+  const awal = Number(hp.Terbayar || 0) - cicilan.reduce((s, c) => s + c.jumlah, 0);
+  if (awal <= 0.01) return cicilan;
+  return [{
+    tipe: 'Bayar awal', tanggal: formatDate(hp.Tanggal), dibuat: formatDateTime(hp.DibuatPada),
+    jumlah: awal, sisa: Number(hp.Total || 0) - awal,
+    catatan: 'Bayar awal saat transaksi', oleh: String(hp.DibuatOleh || '')
+  }].concat(cicilan);
+}
+
+/** Riwayat pembayaran satu nota (tombol Riwayat). */
 function getAngsuran(token, idHutangPiutang) {
   const auth = checkAuth(token);
   if (!auth.ok) return { success: false, message: auth.error };
-  const data = getAllData(SHEETS.ANGSURAN)
-    .filter(a => a.IDHutangPiutang === idHutangPiutang)
-    .map(a => ({ ...a, Tanggal: formatDate(a.Tanggal), DibuatPada: formatDateTime(a.DibuatPada) }));
-  return { success: true, data: data };
+  return _readOnly(() => {
+    const id = String(idHutangPiutang);
+    const hp = getAllData(SHEETS.HUTANG_PIUTANG).find(h => String(h.IDHutangPiutang) === id);
+    const angsuran = getAllData(SHEETS.ANGSURAN).filter(a => String(a.IDHutangPiutang) === id);
+    const data = (hp ? _pembayaranHp(hp, angsuran) : []).map(p => ({
+      Tanggal: p.tanggal, Jumlah: p.jumlah, SisaSetelahnya: p.sisa, Catatan: p.catatan, DibuatOleh: p.oleh
+    }));
+    return { success: true, data: data };
+  });
+}
+
+/** Daftar pembayaran semua nota satu jenis ('Hutang' | 'Piutang') pada rentang tanggal, terbaru di atas. */
+function getPembayaran(token, jenis, dari, sampai) {
+  const auth = checkAuth(token);
+  if (!auth.ok) return { success: false, message: auth.error };
+  return _readOnly(() => {
+    const angsuran = {};
+    getAllData(SHEETS.ANGSURAN).forEach(a => {
+      const k = String(a.IDHutangPiutang);
+      (angsuran[k] = angsuran[k] || []).push(a);
+    });
+    const data = [];
+    getAllData(SHEETS.HUTANG_PIUTANG).forEach(h => {
+      if (h.Jenis !== jenis || String(h.Status) === 'Dihapus') return;
+      _pembayaranHp(h, angsuran[String(h.IDHutangPiutang)] || []).forEach(p => {
+        if (!_inRangeStr(p.tanggal, dari, sampai)) return;
+        data.push(Object.assign(p, { pihak: String(h.Pihak || ''), ref: String(h.IDReferensi || '') }));
+      });
+    });
+    data.sort((a, b) => b.tanggal.localeCompare(a.tanggal) || b.dibuat.localeCompare(a.dibuat));
+    return { success: true, data: data };
+  });
 }
 
 // ====== MODAL ======

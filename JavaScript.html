@@ -3698,12 +3698,16 @@ async function renderHutangPiutang() {
 function setHpTab(j) { hpJenis = j; renderHutangPiutang(); }
 
 let hpStatus = 'Belum Lunas';  // 'Belum Lunas' | 'Lunas' | 'Semua'
-let hpView = 'orang';           // 'orang' | 'transaksi'
+let hpView = 'orang';           // 'orang' | 'transaksi' | 'bayar'
+let hpDari = null, hpSampai = '';  // rentang daftar Pembayaran (null = belum dipilih → 3 bulan terakhir)
+let hpCari = '';
+let _hpBayar = null;            // { jenis, data } hasil getPembayaran; null = sedang dimuat
 let _hpData = [];
 let _hpGrup = [];               // kunci nama per grup yang sedang dirender
 const hpTerbuka = new Set();    // kunci nama grup yang dibuka
 
 async function loadHutangPiutang() {
+  if (hpView === 'bayar') return loadPembayaran();
   return apiCached('getHutangPiutang', hpJenis, res => {
     if (!res || !res.success) return;
     _hpData = res.data;
@@ -3711,8 +3715,83 @@ async function loadHutangPiutang() {
   });
 }
 
+async function loadPembayaran() {
+  if (hpDari === null) hpDari = defaultDariStr();
+  const jenis = hpJenis, dari = hpDari, sampai = hpSampai;
+  _hpBayar = null;
+  renderHpBody();
+  return apiCached('getPembayaran', jenis, dari, sampai, res => {
+    // Abaikan jawaban untuk tab / rentang yang sudah diganti
+    if (!res || !res.success || jenis !== hpJenis || dari !== hpDari || sampai !== hpSampai) return;
+    _hpBayar = { jenis: jenis, data: res.data };
+    renderHpBody();
+  });
+}
+
 function setHpStatus(s) { hpStatus = s; renderHpBody(); }
-function setHpView(v) { hpView = v; renderHpBody(); }
+function setHpView(v) { hpView = v; renderHutangPiutang(); }
+function setHpRentang() { hpDari = $('hpDari').value; hpSampai = $('hpSampai').value; loadPembayaran(); }
+function setHpCari(q) { hpCari = q; _hpRenderBayar(); }
+
+function _hpChipView() {
+  const chip = (v, label) => `<button class="filter-chip ${hpView === v ? 'active' : ''}" onclick="setHpView('${v}')">${label}</button>`;
+  return chip('orang', '👤 Per orang') + chip('transaksi', '🧾 Per transaksi') + chip('bayar', '💵 Pembayaran');
+}
+
+// Kerangka tampilan Pembayaran (filter); isinya digambar _hpRenderBayar agar kotak cari tetap fokus
+function _hpRenderPembayaran() {
+  $('hpBody').innerHTML = `
+    <div class="filter-bar">
+      ${_hpChipView()}
+      <span class="grup-pemisah" aria-hidden="true"></span>
+      <div class="field"><label>Dari</label><input type="date" id="hpDari" value="${hpDari || ''}" onchange="setHpRentang()"></div>
+      <div class="field"><label>Sampai</label><input type="date" id="hpSampai" value="${hpSampai}" onchange="setHpRentang()"></div>
+      <div class="field"><label>Cari nama</label><input type="search" placeholder="Cari nama..." value="${escapeHtml(hpCari)}" oninput="setHpCari(this.value)"></div>
+    </div>
+    <div id="hpBayarBody"></div>
+  `;
+  _hpRenderBayar();
+}
+
+function _hpRenderBayar() {
+  const el = $('hpBayarBody');
+  if (!el) return;
+  if (!_hpBayar || _hpBayar.jenis !== hpJenis) {
+    el.innerHTML = '<div class="card"><div class="empty-state">Memuat pembayaran…</div></div>';
+    return;
+  }
+  const q = kunciNama(hpCari);
+  const list = _hpBayar.data.filter(p => !q || kunciNama(p.pihak).includes(q));
+  const total = arr => arr.reduce((s, p) => s + Number(p.jumlah || 0), 0);
+  const label = hpJenis === 'Piutang' ? 'Diterima' : 'Dibayar';
+  const hari = new Map();  // data sudah urut tanggal terbaru
+  list.forEach(p => { if (!hari.has(p.tanggal)) hari.set(p.tanggal, []); hari.get(p.tanggal).push(p); });
+  const rows = Array.from(hari, ([tanggal, arr]) => `
+    <tr style="background:var(--surface-2)">
+      <td class="fw-700" colspan="2">${tanggal} <span class="text-xs text-muted">· ${arr.length} pembayaran</span></td>
+      <td class="num fw-700">${fmtRp(total(arr))}</td>
+      <td colspan="4"></td>
+    </tr>` + arr.map(p => `
+    <tr>
+      <td class="fw-600">${escapeHtml(p.pihak)}</td>
+      <td><span class="badge ${p.tipe === 'Angsuran' ? 'success' : 'warning'}">${p.tipe}</span></td>
+      <td class="num fw-600">${fmtRp(p.jumlah)}</td>
+      <td class="num">${fmtRp(p.sisa)}</td>
+      <td>${escapeHtml(p.tipe === 'Angsuran' ? p.catatan || '-' : '-')}</td>
+      <td class="text-xs text-muted">${escapeHtml(p.oleh)}</td>
+      <td class="font-mono text-xs">${escapeHtml(p.ref || '-')}</td>
+    </tr>`).join('')).join('');
+  el.innerHTML = `
+    <div class="stats-grid">
+      <div class="stat-card ${hpJenis === 'Hutang' ? 'danger' : 'success'}"><div class="stat-icon">💵</div><div class="stat-label">${label} pada periode</div><div class="stat-value">${fmtRp(total(list))}</div></div>
+      <div class="stat-card"><div class="stat-icon">📋</div><div class="stat-label">Jumlah pembayaran</div><div class="stat-value">${list.length}</div></div>
+    </div>
+    <div class="card">${list.length === 0 ? '<div class="empty-state">Tidak ada pembayaran pada periode ini</div>' : `<div class="table-wrap"><table class="table">
+      <thead><tr><th>Pihak</th><th>Jenis</th><th class="num">Jumlah</th><th class="num">Sisa setelahnya</th><th>Catatan</th><th>Oleh</th><th>Ref</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`}</div>
+  `;
+}
 
 // Kelompokkan per nama (tanpa membedakan huruf besar/kecil & spasi); indeks asli ikut disimpan
 function kelompokPerNama(list, ambilNama) {
@@ -3783,8 +3862,12 @@ function toggleHpGrup(n) {
 
 function renderHpBody() {
   if (!$('hpBody')) return;
+  if (hpView === 'bayar') {
+    // Kerangka sudah ada → cukup isinya, supaya kotak tanggal & cari tidak kehilangan fokus
+    return $('hpBayarBody') ? _hpRenderBayar() : _hpRenderPembayaran();
+  }
   if (_hpData.length === 0) {
-    $('hpBody').innerHTML = '<div class="card"><div class="empty-state"><div class="icon">💳</div>Tidak ada ' + hpJenis.toLowerCase() + '</div></div>';
+    $('hpBody').innerHTML = '<div class="filter-bar">' + _hpChipView() + '</div><div class="card"><div class="empty-state"><div class="icon">💳</div>Tidak ada ' + hpJenis.toLowerCase() + '</div></div>';
     return;
   }
   const totalSisa = _hpData.filter(d => d.Status === 'Belum Lunas').reduce((s, d) => s + Number(d.Sisa), 0);
@@ -3804,8 +3887,7 @@ function renderHpBody() {
     <div class="filter-bar">
       ${['Belum Lunas', 'Lunas', 'Semua'].map(s => chip(hpStatus === s, `setHpStatus('${s}')`, s)).join('')}
       <span class="grup-pemisah" aria-hidden="true"></span>
-      ${chip(hpView === 'orang', "setHpView('orang')", '👤 Per orang')}
-      ${chip(hpView === 'transaksi', "setHpView('transaksi')", '🧾 Per transaksi')}
+      ${_hpChipView()}
     </div>
     <div class="card">${list.length === 0 ? '<div class="empty-state">Tidak ada data dengan status ini</div>' : `<div class="table-wrap"><table class="table">
       <thead><tr><th>ID</th><th>Tanggal</th><th>Pihak</th><th>Ref</th><th class="num">Total</th><th class="num">Terbayar</th><th class="num">Sisa</th><th>Status</th><th></th></tr></thead>

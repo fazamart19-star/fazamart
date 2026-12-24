@@ -121,6 +121,7 @@ function _apiFns() {
     getHutangPiutang:      { fn: getHutangPiutang, auth: 'user' },
     addAngsuran:           { fn: addAngsuran, auth: 'user' },
     getAngsuran:           { fn: getAngsuran, auth: 'user' },
+    getPembayaran:         { fn: getPembayaran, auth: 'user' },
 
     // Modal & kas lain
     addModal:              { fn: addModal, auth: 'Admin' },
