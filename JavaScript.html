@@ -1379,8 +1379,16 @@ function dashKartu(warna, ico, label, nilai, meta, delta, spark) {
 
 function dashPosisi(d) {
   const pb = piutangBatas(d.dasarBatasPiutang, d.totalPiutang);
-  const baris = (warna, ico, label, nilai, tujuan) => `
-    <li class="${warna}"><span class="dp-ico">${icoSvg(ico)}</span><span class="dp-label">${label}</span><b>${fmtRp(nilai)}</b></li>`;
+  const baris = (warna, ico, label, nilai, banding) => `
+    <li class="${warna}"><span class="dp-ico">${icoSvg(ico)}</span><span class="dp-label">${label}${banding || ''}</span><b>${fmtRp(nilai)}</b></li>`;
+  // Pembanding periode sebelumnya untuk pemasukan/pengeluaran lain (tidak ada bila server lama / periode kustom)
+  const lalu = d.insight && d.insight.sebelumnya;
+  const banding = (kunci, netral) => {
+    if (!lalu || lalu[kunci] === undefined) return '';
+    return lalu[kunci]
+      ? dashDelta(d[kunci], lalu[kunci], netral).replace('</div>', ` (${fmtRp(lalu[kunci])})</div>`)
+      : `<div class="dash-delta">${dashNamaLalu()} ${fmtRp(0)}</div>`;
+  };
   return `<div class="dash-card dash-posisi">
     <div class="dash-card-head"><div class="dash-title">Posisi Keuangan</div></div>
     <ul>
@@ -1391,8 +1399,9 @@ function dashPosisi(d) {
       ${baris('purple', 'coins', 'Modal total', d.totalModal)}
       ${baris('amber', 'wallet', 'Uang modal berputar', d.uangBerputar)}
       ${baris('blue', 'store', 'Aset tetap', d.asetTetap)}
-      ${baris('green', 'plus', 'Pemasukan lain', d.totalPemasukanLain)}
-      ${baris('pink', 'minus', 'Pengeluaran lain', d.totalPengeluaranLain)}
+      ${baris('green', 'plus', 'Pemasukan lain', d.totalPemasukanLain, banding('totalPemasukanLain'))}
+      ${baris('pink', 'minus', 'Pengeluaran lain', d.totalPengeluaranLain, banding('totalPengeluaranLain', true) +
+        (d.totalBagiHasil ? `<div class="dash-delta">Bagi hasil ${fmtRp(d.totalBagiHasil)} dipisah</div>` : ''))}
     </ul>
   </div>`;
 }
@@ -1446,8 +1455,10 @@ function dashDelta(kini, lalu, netral) {
   if (!lalu) return '';
   const p = (kini - lalu) / Math.abs(lalu) * 100;
   const cls = netral || Math.abs(p) < 0.05 ? '' : p > 0 ? ' naik' : ' turun';
-  const nama = { today: 'kemarin', week: '7 hari sebelumnya', month: 'bulan lalu', year: 'tahun lalu' }[currentPeriod];
-  return `<div class="dash-delta${cls}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(1).replace('.', ',')}% vs ${nama}</div>`;
+  return `<div class="dash-delta${cls}">${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(1).replace('.', ',')}% vs ${dashNamaLalu()}</div>`;
+}
+function dashNamaLalu() {
+  return { today: 'kemarin', week: '7 hari sebelumnya', month: 'bulan lalu', year: 'tahun lalu' }[currentPeriod];
 }
 
 function dashBuka(tujuan) {
@@ -1509,9 +1520,23 @@ function dashTabelBesar(besar) {
   return dashTabelOrang('Piutang di atas ' + batas, 'Piutang', besar.piutang, 'Tidak ada piutang di atas ' + batas, atur);
 }
 
+function dashKasLain(k) {
+  const batas = fmtRp(k.batas);
+  const atur = state.user.role === 'Admin' ? `<a class="dash-link" onclick="showPage('settings')">Atur batas</a>` : '';
+  return dashTabel('Pemasukan & pengeluaran lain di atas ' + batas,
+    k.jumlah ? k.jumlah + ' transaksi pada periode terpilih' + dashSisa(k.baris.length, k.jumlah) : '',
+    ['Tanggal', 'Transaksi', '#Jumlah'],
+    k.baris.map(r => [escapeHtml(r.tgl),
+      `<span class="pill ${r.jenis === 'Pemasukan' ? 'success' : 'danger'}">${r.jenis}</span> ${escapeHtml(r.kategori)}` +
+        ([r.pihak, r.catatan].some(Boolean) ? `<div class="dash-sub">${escapeHtml([r.pihak, r.catatan].filter(Boolean).join(' · '))}</div>` : ''),
+      `<b>${fmtRp(r.jumlah)}</b>`]),
+    'Tidak ada transaksi di atas ' + batas + ' pada periode ini', atur);
+}
+
 function dashRingkasan(d) {
   const x = d.insight, nStok = (d.stokAlert || []).length;
   return `
+    ${x && x.kasLain ? dashKasLain(x.kasLain) : ''}
     ${x && x.besar ? dashTabelBesar(x.besar) : ''}
     ${x ? `<div class="dash-cols">${dashTabelLama('Piutang', x.lama.piutang)}${dashTabelLama('Hutang', x.lama.hutang)}</div>` : ''}
     <div class="dash-card">
@@ -5828,6 +5853,7 @@ async function renderSettings() {
         <div class="field full"><label>Footer Resi (bawah)</label><input type="text" id="s_footerResi" value="${escapeHtml(s.footerResi || '')}"></div>
         <div class="field"><label>Target Omzet per Bulan (Rp)</label><input type="number" id="s_targetOmzet" min="0" step="1000" inputmode="numeric" value="${Number(s.targetOmzet) || ''}" placeholder="untuk Dashboard → Rencana"></div>
         <div class="field"><label>Batas Piutang Besar di Dashboard (Rp)</label><input type="number" id="s_batasPiutang" min="1" step="1000" inputmode="numeric" value="${Number(s.batasPiutang) > 0 ? Number(s.batasPiutang) : 1000000}"></div>
+        <div class="field"><label>Batas Sorotan Pemasukan/Pengeluaran Lain (Rp)</label><input type="number" id="s_batasKasLain" min="1" step="1000" inputmode="numeric" value="${Number(s.batasKasLain) > 0 ? Number(s.batasKasLain) : 500000}"></div>
       </div>
       <div class="mt-4">
         <button class="btn-primary" onclick="saveSettings()">Simpan Pengaturan</button>
@@ -5922,7 +5948,8 @@ async function saveSettings() {
     headerResi: $('s_headerResi').value.trim(),
     footerResi: $('s_footerResi').value.trim(),
     targetOmzet: Math.max(0, Number($('s_targetOmzet').value) || 0),
-    batasPiutang: Number($('s_batasPiutang').value) > 0 ? Number($('s_batasPiutang').value) : 1000000
+    batasPiutang: Number($('s_batasPiutang').value) > 0 ? Number($('s_batasPiutang').value) : 1000000,
+    batasKasLain: Number($('s_batasKasLain').value) > 0 ? Number($('s_batasKasLain').value) : 500000
   };
   const res = await api('updateSettings', data);
   if (res && res.success) {

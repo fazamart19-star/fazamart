@@ -69,7 +69,7 @@ All functions exposed to the frontend are plain GAS global functions, called wit
 
 **Financial reports — single source of truth**: `_lkLoad` / `_lkLabaRugi` / `_lkArusKas` / `_lkPosisi` in Code.gs hold the only cash/profit formulas. Cek Harian (`getKondisiSaatIni`) and Dashboard (`getDashboard`) call them — don't reintroduce separate kas formulas. Purchase `BiayaLain` is an expense (not in lot `HargaBeli`).
 
-**Piutang besar**: Dashboard → Ringkasan lists people whose total unpaid piutang (any age) is above Settings key `batasPiutang` (default 1.000.000, Admin sets it in Pengaturan); computed in `_insight` as `insight.besar`.
+**Piutang besar**: Dashboard → Ringkasan lists people whose total unpaid piutang (any age) is above Settings key `batasPiutang` (default 1.000.000, Admin sets it in Pengaturan); computed in `_insight` as `insight.besar`. Posisi Keuangan compares pemasukan/pengeluaran lain with the previous period; transactions above Settings `batasKasLain` (default 500.000) in the selected period are listed from `insight.kasLain`. Dashboard `totalPengeluaranLain` excludes Bagi Hasil (sent as `totalBagiHasil`).
 
 **Aset Tetap**: `AsetTetap` sheet (status `Dimiliki`/`Terjual`/`Dihapus`). Buying an asset is a cash outflow (investing), not an expense; selling it is a cash inflow, and `HargaJual − HargaBeli` is reported as `labaRugiAset`, separate from `labaUsaha`. No depreciation. `pengeluaranKeAset()` converts a Pengeluaran Lain row into an asset.
 

@@ -8,6 +8,7 @@ const IN_TAGIHAN_HARI = 30;   // hutang/piutang dianggap lama bila umurnya LEBIH
 const IN_MARGIN_MIN = 5;      // margin (%) di bawah ini = tipis
 const IN_HILANG_MIN_NOTA = 3; // minimal transaksi (180 hari) agar disebut pelanggan rutin
 const IN_PIUTANG_BESAR = 1000000; // batas awal "piutang besar" (Settings 'batasPiutang')
+const IN_KAS_BESAR = 500000;      // batas awal sorotan pemasukan/pengeluaran lain (Settings 'batasKasLain')
 
 function _inGeser(tgl, hari) {
   return new Date(Date.parse(tgl) + hari * 86400000).toISOString().slice(0, 10);
@@ -37,6 +38,20 @@ function _inPerOrang(hp, jenis, hariIni, saring) {
   });
   return Object.keys(map).map(k => map[k]).sort((a, b) => b.sisa - a.sisa);
 }
+
+/** Pemasukan & pengeluaran lain (tanpa bagi hasil) dalam rentang tanggal, terbaru dulu. */
+function _inKasLain(dari, sampai) {
+  const ambil = (sheet, jenis, pihak) => getAllData(sheet)
+    .filter(r => _inRangeStr(r.Tanggal, dari, sampai) && !(jenis === 'Pengeluaran' && _isBagiHasil(r.Kategori)))
+    .map(r => ({
+      tgl: formatDate(r.Tanggal), jenis: jenis, kategori: String(r.Kategori || 'Lainnya'),
+      jumlah: Number(r.Jumlah || 0), pihak: String(r[pihak] || ''), catatan: String(r.Catatan || '')
+    }));
+  return ambil(SHEETS.PEMASUKAN_LAIN, 'Pemasukan', 'Sumber')
+    .concat(ambil(SHEETS.PENGELUARAN_LAIN, 'Pengeluaran', 'Penerima'))
+    .sort((a, b) => b.tgl.localeCompare(a.tgl) || b.jumlah - a.jumlah);
+}
+const _inTotalKas = (list, jenis) => list.reduce((s, r) => s + (r.jenis === jenis ? r.jumlah : 0), 0);
 
 /** Rentang pembanding dengan panjang yang sama; null untuk periode kustom. */
 function _inRentangSebelumnya(period, hariIni) {
@@ -79,7 +94,10 @@ function _insight(period, dariStr, sampaiStr, lk, posisi, lots) {
   if (r) {
     const dalam = p => p.tgl >= r[0] && p.tgl <= r[1];
     const lalu = jual.filter(dalam);
+    const kasLalu = _inKasLain(r[0], r[1]);
     sebelumnya = {
+      totalPemasukanLain: _inTotalKas(kasLalu, 'Pemasukan'),
+      totalPengeluaranLain: _inTotalKas(kasLalu, 'Pengeluaran'),
       dari: r[0], sampai: r[1],
       totalPenjualan: lalu.reduce((s, p) => s + p.total, 0),
       totalLaba: lalu.reduce((s, p) => s + p.laba, 0),
@@ -98,6 +116,12 @@ function _insight(period, dariStr, sampaiStr, lk, posisi, lots) {
     batas: batasPiutang,
     piutang: _inPerOrang(hp, 'Piutang', hariIni, () => true).filter(g => g.sisa > batasPiutang)
   };
+
+  // ---- Pemasukan & pengeluaran lain yang besar, periode terpilih ----
+  const aturKas = Number(getSettings().batasKasLain);
+  const batasKas = aturKas > 0 ? aturKas : IN_KAS_BESAR;
+  const kasBesar = _inKasLain(dariStr, sampaiStr).filter(r => r.jumlah > batasKas);
+  const kasLain = { batas: batasKas, baris: kasBesar.slice(0, 50), jumlah: kasBesar.length };
 
   // ---- Penjualan per barang ----
   const jual30 = {}, jualTerakhir = {}, pelanggan = {};
@@ -250,6 +274,7 @@ function _insight(period, dariStr, sampaiStr, lk, posisi, lots) {
     sebelumnya: sebelumnya,
     lama: { piutang: lama('Piutang'), hutang: lama('Hutang') },
     besar: besar,
+    kasLain: kasLain,
     margin: margin.slice(0, 15), jumlahMargin: margin.length,
     macet: macet.slice(0, 15), jumlahMacet: macet.length, nilaiMacet: macet.reduce((s, m) => s + m.nilai, 0),
     hilang: hilang.slice(0, 15), jumlahHilang: hilang.length,

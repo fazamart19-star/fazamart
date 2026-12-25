@@ -2968,7 +2968,10 @@ function _getDashboard(token, period, customDari, customSampai) {
   const pemasukanLain = getAllData(SHEETS.PEMASUKAN_LAIN).filter(p => inRange(p.Tanggal));
   const totalPemasukanLain = pemasukanLain.reduce((s, p) => s + Number(p.Jumlah || 0), 0);
   const pengeluaranLain = getAllData(SHEETS.PENGELUARAN_LAIN).filter(p => inRange(p.Tanggal));
-  const totalPengeluaranLain = pengeluaranLain.reduce((s, p) => s + Number(p.Jumlah || 0), 0);
+  // Bagi hasil = distribusi laba, bukan pengeluaran: dijumlah terpisah
+  const jumlahKas = list => list.reduce((s, p) => s + Number(p.Jumlah || 0), 0);
+  const totalPengeluaranLain = jumlahKas(pengeluaranLain.filter(p => !_isBagiHasil(p.Kategori)));
+  const totalBagiHasil = jumlahKas(pengeluaranLain.filter(p => _isBagiHasil(p.Kategori)));
 
   // Laba usaha & laba bersih memakai rumus yang SAMA dengan Laporan Keuangan
   // (termasuk biaya lain pembelian sebagai beban; laba/rugi jual aset dipisah).
@@ -3088,6 +3091,7 @@ function _getDashboard(token, period, customDari, customSampai) {
       totalPembelian: totalPembelian,
       totalPemasukanLain: totalPemasukanLain,
       totalPengeluaranLain: totalPengeluaranLain,
+      totalBagiHasil: totalBagiHasil,
       totalHutang: totalHutang,
       totalPiutang: totalPiutang,
       dasarBatasPiutang: posisi.kas + posisi.persediaan,
