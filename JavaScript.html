@@ -1493,7 +1493,7 @@ function dashPerluTindakan(d) {
 function dashTabel(judul, sub, kepala, baris, kosong, aksi) {
   const num = i => kepala[i].charAt(0) === '#' ? ' class="num"' : '';
   return `<div class="dash-card">
-    <div class="dash-card-head"><div><div class="dash-title">${judul}</div>${sub ? `<div class="dash-sub">${sub}</div>` : ''}</div>${aksi || ''}</div>
+    <div class="dash-card-head"><div${aksi ? ' style="flex:1;min-width:0"' : ''}><div class="dash-title">${judul}</div>${sub ? `<div class="dash-sub">${sub}</div>` : ''}</div>${aksi || ''}</div>
     ${baris.length ? `<div class="dt-wrap dash-scroll"><table class="dt">
       <thead><tr>${kepala.map((k, i) => `<th${num(i)}>${k.replace(/^#/, '')}</th>`).join('')}</tr></thead>
       <tbody>${baris.map(r => `<tr>${r.map((v, i) => `<td${num(i)}>${v}</td>`).join('')}</tr>`).join('')}</tbody>
@@ -1505,7 +1505,7 @@ function dashTabel(judul, sub, kepala, baris, kosong, aksi) {
 function dashTabelOrang(judul, jenis, list, kosong, aksi) {
   const total = list.reduce((s, r) => s + r.sisa, 0);
   return dashTabel(judul, list.length ? list.length + ' orang · total ' + fmtRp(total) : '',
-    ['Nama', '#Sisa', ''],
+    ['Nama', '#Sisa', '#'],
     list.map(r => [`${escapeHtml(r.nama)}<div class="dash-sub"><span class="pill ${r.umur > 60 ? 'danger' : r.umur > 30 ? 'warn' : 'muted'}">${r.umur} hari</span> ${r.nota} nota</div>`,
       `<b>${fmtRp(r.sisa)}</b>`,
       r.rekap ? `<button class="btn-sm btn-secondary" onclick='showRekap(${jsArg(jenis)}, ${jsArg(r.nama)})'>🧾 Rekap</button>` : '']),
@@ -1525,10 +1525,10 @@ function dashKasLain(k) {
   const atur = state.user.role === 'Admin' ? `<a class="dash-link" onclick="showPage('settings')">Atur batas</a>` : '';
   return dashTabel('Pemasukan & pengeluaran lain di atas ' + batas,
     k.jumlah ? k.jumlah + ' transaksi pada periode terpilih' + dashSisa(k.baris.length, k.jumlah) : '',
-    ['Tanggal', 'Transaksi', '#Jumlah'],
-    k.baris.map(r => [escapeHtml(r.tgl),
+    ['Transaksi', '#Jumlah'],
+    k.baris.map(r => [
       `<span class="pill ${r.jenis === 'Pemasukan' ? 'success' : 'danger'}">${r.jenis}</span> ${escapeHtml(r.kategori)}` +
-        ([r.pihak, r.catatan].some(Boolean) ? `<div class="dash-sub">${escapeHtml([r.pihak, r.catatan].filter(Boolean).join(' · '))}</div>` : ''),
+        `<div class="dash-sub">${escapeHtml([_rkTgl(r.tgl), r.pihak, r.catatan].filter(Boolean).join(' · '))}</div>`,
       `<b>${fmtRp(r.jumlah)}</b>`]),
     'Tidak ada transaksi di atas ' + batas + ' pada periode ini', atur);
 }
@@ -1536,8 +1536,7 @@ function dashKasLain(k) {
 function dashRingkasan(d) {
   const x = d.insight, nStok = (d.stokAlert || []).length;
   return `
-    ${x && x.kasLain ? dashKasLain(x.kasLain) : ''}
-    ${x && x.besar ? dashTabelBesar(x.besar) : ''}
+    ${x && (x.kasLain || x.besar) ? `<div class="dash-cols">${x.kasLain ? dashKasLain(x.kasLain) : ''}${x.besar ? dashTabelBesar(x.besar) : ''}</div>` : ''}
     ${x ? `<div class="dash-cols">${dashTabelLama('Piutang', x.lama.piutang)}${dashTabelLama('Hutang', x.lama.hutang)}</div>` : ''}
     <div class="dash-card">
       <div class="dash-card-head">
