@@ -1219,20 +1219,22 @@ function kartuRingkas(cls, ico, label, nilai, meta) {
 }
 // Penjualan & Pembelian: total, jumlah nota, rata-rata, belum lunas (dari daftar yang sedang tampil)
 /**
- * Baris tabel Penjualan / Pembelian dikelompokkan per tanggal (data sudah urut terbaru). Judul tanggal
- * memuat subtotal `kolom`, tepat di kolom ke-3 dst.; nota yang dihapus tidak dijumlah.
+ * Baris tabel dikelompokkan per tanggal (data sudah urut terbaru). Judul tanggal memuat subtotal
+ * `kolom`, sesudah `awal` kolom pertama dan diikuti `akhir` kolom kosong; baris yang tidak lolos
+ * `hitung` (bawaan: dihapus) tidak dihitung dan tidak dijumlah.
  */
-function barisPerTanggal(data, kolom, barisHtml) {
+function barisPerTanggal(data, kolom, barisHtml, opsi) {
+  const { awal = 2, akhir = 3, satuan = 'nota', hitung = p => p.StatusRecord !== 'Dihapus' } = opsi || {};
   const hari = new Map();
   data.forEach(p => { if (!hari.has(p.Tanggal)) hari.set(p.Tanggal, []); hari.get(p.Tanggal).push(p); });
   return Array.from(hari, ([tanggal, arr]) => {
-    const aktif = arr.filter(p => p.StatusRecord !== 'Dihapus');
+    const aktif = arr.filter(hitung);
     const jumlah = k => aktif.reduce((s, p) => s + (Number(p[k]) || 0), 0);
     return `
     <tr class="baris-tgl">
-      <td class="fw-700" colspan="2">${tanggal} <span class="text-xs">· ${aktif.length} nota</span></td>
+      <td class="fw-700" colspan="${awal}">${tanggal} <span class="text-xs">· ${aktif.length} ${satuan}</span></td>
       ${kolom.map(k => `<td class="num fw-700">${fmtRp(jumlah(k))}</td>`).join('')}
-      <td colspan="3"></td>
+      <td colspan="${akhir}"></td>
     </tr>` + arr.map(barisHtml).join('');
   }).join('');
 }
@@ -4064,7 +4066,8 @@ function renderHpBody() {
   const list = _hpData.filter(d => hpStatus === 'Semua' || d.Status === hpStatus);
   const orang = kelompokPerNama(list, d => d.Pihak).length;
   const chip = (aktif, aksi, label) => `<button class="filter-chip ${aktif ? 'active' : ''}" onclick="${aksi}">${label}</button>`;
-  const rows = hpView === 'orang' ? _hpBarisPerOrang(list) : list.map(d => _hpBaris(d, '')).join('');
+  const rows = hpView === 'orang' ? _hpBarisPerOrang(list)
+    : barisPerTanggal(list, ['Total', 'Terbayar', 'Sisa'], d => _hpBaris(d, ''), { awal: 4, akhir: 2, hitung: d => d.Status !== 'Dihapus' });
   $('hpBody').innerHTML = `
     <div class="stats-grid">
       <div class="stat-card ${hpJenis === 'Hutang' ? 'danger' : 'success'}">
@@ -4642,7 +4645,7 @@ async function loadKas() {
   }
   const total = res.data.reduce((s, d) => s + Number(d.Jumlah), 0);
   const isAdmin = state.user && state.user.role === 'Admin';
-  const rows = res.data.map(d => {
+  const rows = barisPerTanggal(res.data, ['Jumlah'], d => {
     const id = d.IDPemasukan || d.IDPengeluaran || '';
     const rowJson = jsArg(d);
     const idJson = jsArg(id);
@@ -4662,7 +4665,7 @@ async function loadKas() {
       </td>` : ''}
     </tr>
   `;
-  }).join('');
+  }, { akhir: isAdmin ? 4 : 3, satuan: 'transaksi' });
   $('kasBody').innerHTML = `
     <div class="stats-grid">
       <div class="stat-card ${kasTab === 'pemasukan' ? 'success' : 'warn'}"><div class="stat-icon">${kasTab === 'pemasukan' ? '💰' : '💸'}</div><div class="stat-label">Total ${kasTab === 'pemasukan' ? 'Pemasukan' : 'Pengeluaran'}</div><div class="stat-value">${fmtRp(total)}</div></div>
