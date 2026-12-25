@@ -1163,6 +1163,7 @@ function closeModal() {
 let currentPeriod = 'today';
 let trendView = 'chart';
 let trendSeri = 'semua';  // 'semua' | 'penjualan' | 'laba'
+let bulanSeri = 'semua';  // 'semua' | 'omzet' | 'laba' (grafik 6 bulan)
 let _dashTrend = [];
 
 const ICO = {
@@ -1302,8 +1303,7 @@ async function renderDashboard() {
             <div class="dash-sub">${dashJudulSeri(d, harian)}</div>
           </div>
           <div class="trend-alat">
-            <div class="seg sm" id="trendSeriSeg"${trendView === 'table' ? ' hidden' : ''}>${[['semua', 'Keduanya'], ['penjualan', 'Penjualan'], ['laba', 'Laba kotor']].map(([k, l]) =>
-              `<button class="seg-btn ${trendSeri === k ? 'active' : ''}" data-seri="${k}" onclick="setTrendSeri('${k}')">${l}</button>`).join('')}</div>
+            ${dashSeriSeg('trendSeriSeg', [['penjualan', 'Penjualan'], ['laba', 'Laba kotor']], trendSeri, 'setTrendSeri', trendView === 'table')}
             <div class="seg sm" id="trendSeg">
               <button class="seg-btn ${trendView === 'chart' ? 'active' : ''}" onclick="setTrendView('chart')">Grafik</button>
               <button class="seg-btn ${trendView === 'table' ? 'active' : ''}" onclick="setTrendView('table')">Tabel</button>
@@ -1332,6 +1332,12 @@ async function renderDashboard() {
   `;
   renderDashTab();
   });
+}
+
+/** Tombol pilihan seri grafik dashboard: Keduanya + tiap seri. */
+function dashSeriSeg(id, pilihan, aktif, fungsi, sembunyi) {
+  return `<div class="seg sm" id="${id}"${sembunyi ? ' hidden' : ''}>${[['semua', 'Keduanya']].concat(pilihan).map(([k, l]) =>
+    `<button class="seg-btn ${aktif === k ? 'active' : ''}" data-seri="${k}" onclick="${fungsi}('${k}')">${l}</button>`).join('')}</div>`;
 }
 
 // Deret grafik utama: "Hari Ini" memakai 14 hari (satu titik bukan tren), periode panjang per bulan.
@@ -1471,10 +1477,10 @@ function dashPerluTindakan(d) {
 }
 
 /** Kartu tabel dashboard. kepala: judul kolom ('#' di depan = rata kanan); baris: array sel HTML. */
-function dashTabel(judul, sub, kepala, baris, kosong) {
+function dashTabel(judul, sub, kepala, baris, kosong, aksi) {
   const num = i => kepala[i].charAt(0) === '#' ? ' class="num"' : '';
   return `<div class="dash-card">
-    <div class="dash-card-head"><div><div class="dash-title">${judul}</div>${sub ? `<div class="dash-sub">${sub}</div>` : ''}</div></div>
+    <div class="dash-card-head"><div><div class="dash-title">${judul}</div>${sub ? `<div class="dash-sub">${sub}</div>` : ''}</div>${aksi || ''}</div>
     ${baris.length ? `<div class="dt-wrap dash-scroll"><table class="dt">
       <thead><tr>${kepala.map((k, i) => `<th${num(i)}>${k.replace(/^#/, '')}</th>`).join('')}</tr></thead>
       <tbody>${baris.map(r => `<tr>${r.map((v, i) => `<td${num(i)}>${v}</td>`).join('')}</tr>`).join('')}</tbody>
@@ -1482,19 +1488,29 @@ function dashTabel(judul, sub, kepala, baris, kosong) {
   </div>`;
 }
 
-function dashTabelLama(jenis, list) {
+/** Tabel hutang/piutang per orang (dipakai daftar lewat 30 hari dan piutang besar). */
+function dashTabelOrang(judul, jenis, list, kosong, aksi) {
   const total = list.reduce((s, r) => s + r.sisa, 0);
-  return dashTabel(jenis + ' lebih dari 30 hari', list.length ? list.length + ' orang · total ' + fmtRp(total) : '',
+  return dashTabel(judul, list.length ? list.length + ' orang · total ' + fmtRp(total) : '',
     ['Nama', '#Sisa', ''],
-    list.map(r => [`${escapeHtml(r.nama)}<div class="dash-sub"><span class="pill ${r.umur > 60 ? 'danger' : 'warn'}">${r.umur} hari</span> ${r.nota} nota</div>`,
+    list.map(r => [`${escapeHtml(r.nama)}<div class="dash-sub"><span class="pill ${r.umur > 60 ? 'danger' : r.umur > 30 ? 'warn' : 'muted'}">${r.umur} hari</span> ${r.nota} nota</div>`,
       `<b>${fmtRp(r.sisa)}</b>`,
       r.rekap ? `<button class="btn-sm btn-secondary" onclick='showRekap(${jsArg(jenis)}, ${jsArg(r.nama)})'>🧾 Rekap</button>` : '']),
-    'Tidak ada ' + jenis.toLowerCase() + ' lewat 30 hari');
+    kosong, aksi);
+}
+function dashTabelLama(jenis, list) {
+  return dashTabelOrang(jenis + ' lebih dari 30 hari', jenis, list, 'Tidak ada ' + jenis.toLowerCase() + ' lewat 30 hari');
+}
+function dashTabelBesar(besar) {
+  const batas = fmtRp(besar.batas);
+  const atur = state.user.role === 'Admin' ? `<a class="dash-link" onclick="showPage('settings')">Atur batas</a>` : '';
+  return dashTabelOrang('Piutang di atas ' + batas, 'Piutang', besar.piutang, 'Tidak ada piutang di atas ' + batas, atur);
 }
 
 function dashRingkasan(d) {
   const x = d.insight, nStok = (d.stokAlert || []).length;
   return `
+    ${x && x.besar ? dashTabelBesar(x.besar) : ''}
     ${x ? `<div class="dash-cols">${dashTabelLama('Piutang', x.lama.piutang)}${dashTabelLama('Hutang', x.lama.hutang)}</div>` : ''}
     <div class="dash-card">
       <div class="dash-card-head">
@@ -1535,11 +1551,14 @@ function dashTumbuh(d) {
   const nama = (bln, opsi) => new Date(bln + (bln.length === 7 ? '-01' : '') + 'T00:00:00Z').toLocaleDateString('id-ID', Object.assign({ timeZone: 'UTC' }, opsi));
   const titik = x.bulanan.map(b => ({ label: nama(b.bulan, { month: 'short', year: '2-digit' }), tgl: b.bulan, harian: false, omzet: b.omzet, laba: b.laba }));
   const rk = x.rekor;
+  const seri = [{ key: 'omzet', label: 'Omzet', color: 'var(--brand)' }, { key: 'laba', label: 'Laba kotor', color: 'var(--c-blue)' }]
+    .filter(s => bulanSeri === 'semua' || s.key === bulanSeri);
   return `
     <div class="dash-cols">
       <div class="dash-card">
-        <div class="dash-card-head"><div class="dash-title">${icoSvg('bars')} Omzet & Laba 6 Bulan</div></div>
-        ${renderLineAreaChart(titik, [{ key: 'omzet', label: 'Omzet', color: 'var(--brand)' }, { key: 'laba', label: 'Laba kotor', color: 'var(--c-blue)' }], 'dashbln')}
+        <div class="dash-card-head"><div class="dash-title">${icoSvg('bars')} Omzet & Laba 6 Bulan</div>
+          ${dashSeriSeg('bulanSeriSeg', [['omzet', 'Omzet'], ['laba', 'Laba kotor']], bulanSeri, 'setBulanSeri')}</div>
+        ${renderLineAreaChart(titik, seri, 'dashbln', { duaSkala: true })}
       </div>
       ${dashTabel('Per bulan', '', ['Bulan', '#Omzet', '#Laba kotor', '#Margin'],
         x.bulanan.slice().reverse().map(b => [nama(b.bulan, { month: 'long', year: 'numeric' }), fmtRp(b.omzet), fmtRp(b.laba), dashPersen(b.margin)]),
@@ -1602,6 +1621,11 @@ function setTrendView(v) {
   });
   $('trendSeriSeg').hidden = v === 'table';
   $('trendBody').innerHTML = renderTrendChart(_dashTrend);
+}
+
+function setBulanSeri(v) {
+  bulanSeri = v;
+  renderDashTab();
 }
 
 function setTrendSeri(v) {
@@ -5800,6 +5824,7 @@ async function renderSettings() {
         <div class="field full"><label>Header Resi (atas)</label><input type="text" id="s_headerResi" value="${escapeHtml(s.headerResi || '')}"></div>
         <div class="field full"><label>Footer Resi (bawah)</label><input type="text" id="s_footerResi" value="${escapeHtml(s.footerResi || '')}"></div>
         <div class="field"><label>Target Omzet per Bulan (Rp)</label><input type="number" id="s_targetOmzet" min="0" step="1000" inputmode="numeric" value="${Number(s.targetOmzet) || ''}" placeholder="untuk Dashboard → Rencana"></div>
+        <div class="field"><label>Batas Piutang Besar di Dashboard (Rp)</label><input type="number" id="s_batasPiutang" min="1" step="1000" inputmode="numeric" value="${Number(s.batasPiutang) > 0 ? Number(s.batasPiutang) : 1000000}"></div>
       </div>
       <div class="mt-4">
         <button class="btn-primary" onclick="saveSettings()">Simpan Pengaturan</button>
@@ -5893,7 +5918,8 @@ async function saveSettings() {
     emailToko: $('s_emailToko').value.trim(),
     headerResi: $('s_headerResi').value.trim(),
     footerResi: $('s_footerResi').value.trim(),
-    targetOmzet: Math.max(0, Number($('s_targetOmzet').value) || 0)
+    targetOmzet: Math.max(0, Number($('s_targetOmzet').value) || 0),
+    batasPiutang: Number($('s_batasPiutang').value) > 0 ? Number($('s_batasPiutang').value) : 1000000
   };
   const res = await api('updateSettings', data);
   if (res && res.success) {

@@ -7,6 +7,7 @@
 const IN_TAGIHAN_HARI = 30;   // hutang/piutang dianggap lama bila umurnya LEBIH dari ini
 const IN_MARGIN_MIN = 5;      // margin (%) di bawah ini = tipis
 const IN_HILANG_MIN_NOTA = 3; // minimal transaksi (180 hari) agar disebut pelanggan rutin
+const IN_PIUTANG_BESAR = 1000000; // batas awal "piutang besar" (Settings 'batasPiutang')
 
 function _inGeser(tgl, hari) {
   return new Date(Date.parse(tgl) + hari * 86400000).toISOString().slice(0, 10);
@@ -17,6 +18,24 @@ function _inSelisih(dari, sampai) {
 /** Tanggal terakhir bulan ke-(bulan+geser) dari 'yyyy-MM-dd'. */
 function _inAkhirBulan(tgl, geser) {
   return new Date(Date.UTC(+tgl.slice(0, 4), +tgl.slice(5, 7) + geser, 0)).toISOString().slice(0, 10);
+}
+
+/** Hutang/piutang belum lunas per orang, terbesar dulu. Hanya nota yang lolos saring(umur dalam hari). */
+function _inPerOrang(hp, jenis, hariIni, saring) {
+  const map = {};
+  hp.forEach(h => {
+    if (h.Jenis !== jenis) return;
+    const hari = _inSelisih(formatDate(h.Tanggal), hariIni);
+    if (!saring(hari)) return;
+    const kunci = _kunciNama(h.Pihak);
+    const g = map[kunci] || (map[kunci] = {
+      nama: _rapikanNama(h.Pihak) || 'Umum', rekap: !!kunci, nota: 0, sisa: 0, umur: 0
+    });
+    g.nota++;
+    g.sisa += Number(h.Sisa || 0);
+    g.umur = Math.max(g.umur, hari);
+  });
+  return Object.keys(map).map(k => map[k]).sort((a, b) => b.sisa - a.sisa);
 }
 
 /** Rentang pembanding dengan panjang yang sama; null untuk periode kustom. */
@@ -70,23 +89,14 @@ function _insight(period, dariStr, sampaiStr, lk, posisi, lots) {
     };
   }
 
-  // ---- Hutang & piutang lama, per orang ----
+  // ---- Hutang & piutang lama, dan piutang besar, per orang ----
   const hp = getAllData(SHEETS.HUTANG_PIUTANG).filter(h => h.Status === 'Belum Lunas');
-  const lama = jenis => {
-    const map = {};
-    hp.forEach(h => {
-      if (h.Jenis !== jenis) return;
-      const hari = _inSelisih(formatDate(h.Tanggal), hariIni);
-      if (!(hari > IN_TAGIHAN_HARI)) return;
-      const kunci = _kunciNama(h.Pihak);
-      const g = map[kunci] || (map[kunci] = {
-        nama: _rapikanNama(h.Pihak) || 'Umum', rekap: !!kunci, nota: 0, sisa: 0, umur: 0
-      });
-      g.nota++;
-      g.sisa += Number(h.Sisa || 0);
-      g.umur = Math.max(g.umur, hari);
-    });
-    return Object.keys(map).map(k => map[k]).sort((a, b) => b.sisa - a.sisa);
+  const lama = jenis => _inPerOrang(hp, jenis, hariIni, hari => hari > IN_TAGIHAN_HARI);
+  const aturBatas = Number(getSettings().batasPiutang);
+  const batasPiutang = aturBatas > 0 ? aturBatas : IN_PIUTANG_BESAR;
+  const besar = {
+    batas: batasPiutang,
+    piutang: _inPerOrang(hp, 'Piutang', hariIni, () => true).filter(g => g.sisa > batasPiutang)
   };
 
   // ---- Penjualan per barang ----
@@ -239,6 +249,7 @@ function _insight(period, dariStr, sampaiStr, lk, posisi, lots) {
     kategori: kategori,
     sebelumnya: sebelumnya,
     lama: { piutang: lama('Piutang'), hutang: lama('Hutang') },
+    besar: besar,
     margin: margin.slice(0, 15), jumlahMargin: margin.length,
     macet: macet.slice(0, 15), jumlahMacet: macet.length, nilaiMacet: macet.reduce((s, m) => s + m.nilai, 0),
     hilang: hilang.slice(0, 15), jumlahHilang: hilang.length,
